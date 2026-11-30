@@ -16,7 +16,7 @@ These categories describe error domains in prose; they are not a wire protocol.
 
 ## Retry Policy
 
-No retry count, interval, or automatic retry procedure is specified. The Extension performs its staging check on the existing poll interval; a failed staging write is reported through a Vortex notification and the log.
+No retry count, interval, or automatic retry procedure is specified. The Extension performs its staging check on its own 2 s timer started 3 s after `init()`, not on a Vortex polling hook; a failed staging write is reported through a Vortex notification and the log.
 
 ## Recovery
 
@@ -29,9 +29,9 @@ OVLS writes three log files of its own. Each is limited to a 1 MB current file a
 - `$XDG_STATE_HOME/ovls/launch.log` — Vortex launch and Proton output, written by the launcher
 - `$XDG_DATA_HOME/ovls/nxm.log` — Vortex output for `nxm://` links
 
-Proton output goes to a detached `logpump.py` process that rotates the file while Vortex is running. It exits when Vortex closes its output. There is no fallback to `/tmp`: if the log directory cannot be written, Vortex is started without a log. In that case `proton.spawn_vortex()` prints `NXM handler: log disabled (log directory is not writable); launching Vortex anyway` to stderr; the launcher does not show a separate dialog for this message.
+Proton output goes to a detached `logpump.py` process that rotates the file while Vortex is running. It exits when Vortex closes its output. For this detached log pump there is no fallback to `/tmp`: if the log path cannot be opened, `proton.spawn_vortex()` starts Vortex without a log and prints `NXM handler: log disabled (log directory is not writable); launching Vortex anyway` to stderr; the launcher does not show a separate dialog for this message. This fallback does not cover `ovls.log`: `ovls.py` calls `core.setup_logging()` at import time without a guard, so a failure to create that file aborts the CLI process.
 
-Uninstall removes `ovls.log`, `launch.log`, `nxm.log` and their rotated copies. Other files in those directories are kept.
+Uninstall removes the exact base names `ovls.log`, `launch.log`, `nxm.log` and their managed rotated copies `.1` and `.2`. Other files in those directories, including a stale `.3` copy, are kept.
 
 `<prefix>/pfx/drive_c/users/<user>/AppData/Roaming/Vortex/vortex.log` belongs to Vortex; OVLS extension lines start with `OVLS9`.
 

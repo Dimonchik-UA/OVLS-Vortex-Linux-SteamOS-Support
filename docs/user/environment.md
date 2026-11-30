@@ -7,7 +7,7 @@ OVLS runs on SteamOS/Linux and enables the official Windows version of Vortex to
 | Component | Status | Notes |
 |-----------|--------|-------|
 | SteamOS 3.x | Supported | Desktop Mode (KDE Plasma) |
-| SteamOS Game Mode | Not tested | |
+| SteamOS Game Mode | Partially verified | NXM delivery and text input verified with Vortex already open; see [Known limitations](limitations.md) |
 | Proton-GE Latest | Normal in testing | Recommended choice |
 | DW-Proton Latest | Normal in testing | Recommended choice |
 | Proton 11.0 | Window and cursor issues observed in testing | |
@@ -112,17 +112,18 @@ If neither is available, OVLS falls back to command-line output. The command-lin
 
 OVLS does **not** require root access. Its files are spread across several user-owned locations; the XDG variables use the defaults shown in parentheses when unset.
 
-- **Installed OVLS files** — `$XDG_DATA_HOME/ovls` (default `~/.local/share/ovls/`): the managed copy whose file list is recorded in `MANIFEST.sha256` — the Python code, `ovls/extension/`, `ovls/assets/ovls.png`, `install.sh` and `README.md`. The manifest lists only these managed files, not every OVLS file physically located in `$XDG_DATA_HOME/ovls`. `MANIFEST.sha256` and `VERSION` are generated in the same directory during installation. Additional files described below also live there, but are not part of the managed copy.
+- **Installed OVLS files** — `$XDG_DATA_HOME/ovls` (default `~/.local/share/ovls/`): the managed copy whose file list is recorded in `MANIFEST.sha256` — the Python code, `ovls/extension/`, `ovls/assets/ovls.png`, `ovls/assets/steam-artwork/*.png`, `install.sh` and `README.md`. The manifest lists these staged managed files, not every OVLS file physically located in `$XDG_DATA_HOME/ovls`. `MANIFEST.sha256` and `VERSION` are generated in the same directory during installation. Additional files described below also live there, but are not part of the managed copy.
 - **User settings** — `$XDG_CONFIG_HOME/ovls/config.json` (default `~/.config/ovls/config.json`) stores the selected Proton prefix.
 - **State** — `$XDG_STATE_HOME/ovls/` (default `~/.local/state/ovls/`) holds `launch.log`.
-- **Logs** — `ovls.log` is written next to the installed `ovls.py` (for the release package, `$XDG_DATA_HOME/ovls/ovls/ovls.log`), `launch.log` in `$XDG_STATE_HOME/ovls/`, and `nxm.log` in `$XDG_DATA_HOME/ovls/`. Each keeps two rotated copies.
+- **Logs** — `ovls.log` is written next to the installed `ovls.py` (for the release package, `$XDG_DATA_HOME/ovls/ovls/ovls.log`), `launch.log` in `$XDG_STATE_HOME/ovls/`, and `nxm.log` in `$XDG_DATA_HOME/ovls/`. `ovls.log` uses the rotation limits in `core.py`; the launch and NXM logs use the limits in `proton.py` passed to `logpump.py`. Each keeps at most the current file and two rotated copies (`.1`, `.2`); other numeric suffixes are not managed by OVLS.
 - **Shortcuts and NXM integration** — application entries in `$XDG_DATA_HOME/applications/` (`ovls-vortex.desktop`, `ovls-manager.desktop`, `ovls-nxm.desktop`), wrappers in `$XDG_DATA_HOME/ovls/bin/`, the NXM wrapper `ovls-nxm` and `nxm-previous-default` in `$XDG_DATA_HOME/ovls/`, and the icon in `$XDG_DATA_HOME/icons/hicolor/256x256/apps/ovls.png`. The wrappers and NXM files are physically inside the data directory but are not listed in `MANIFEST.sha256`. The desktop copy of `ovls-vortex.desktop` goes to `XDG_DESKTOP_DIR` (default `~/Desktop`).
+- **Steam userdata** — in the Steam profile that owns the selected Vortex shortcut, `userdata/<SteamUserID>/config/shortcuts.vdf` is updated and `userdata/<SteamUserID>/config/grid/` receives the four appid-prefixed artwork PNGs for that shortcut. Other shortcuts, games and Steam users are not changed.
 - **Extension** — inside the selected Proton prefix at `<prefix>/pfx/drive_c/users/<profile>/AppData/Roaming/Vortex/plugins/ovls-json-ipc-v2/` (`info.json`, `index.js` and generated `host.json`).
-- **Backups** — `$XDG_DATA_HOME/ovls/backups/<timestamp>/` may contain `app/`, `extension/` and `registry/`; these subdirectories are conditional, are not guaranteed after every installation, and may exist at the same time.
+- **Backups** — `$XDG_DATA_HOME/ovls/backups/<timestamp>/` may contain `app/`, `extension/`, `registry/` and `steam/`; these subdirectories are conditional, are not guaranteed after every installation, and may exist at the same time.
 
 ## What OVLS does not require
 
-- OVLS does not modify the official Vortex executable or settings files; it installs its own Extension into Vortex's plugin directory.
+- OVLS does not modify the official Vortex executable or settings files during installation; it installs its own Extension into Vortex's plugin directory. The Extension can write `settings.mods.installPath[gameId]` only when the user accepts its `Move staging folder` notification.
 - OVLS does not modify your game files or mods.
-- OVLS does not modify the host Steam installation; it may create Steam/config/libraryfolders.vdf inside the Proton prefix if that file is missing.
+- OVLS does not modify the Steam program files or Proton settings. It only updates the selected Vortex shortcut and its artwork in that Steam user's `userdata`, and may create Steam/config/libraryfolders.vdf inside the Proton prefix if that file is missing.
 - Core install, launch, and NXM handling do not require network access. OVLS Manager optionally checks GitHub Releases in the background and, when you confirm an update, downloads and verifies the release archive over HTTPS.

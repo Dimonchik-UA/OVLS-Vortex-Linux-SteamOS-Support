@@ -34,7 +34,7 @@ The Extension selects the longest matching anchor for the game path, with a stri
 
 - OVLS does not move an existing non-empty staging folder. The move is offered only when Vortex reports the `test-valid-activator` deployment failure, staging is empty, and `host.json` provides a valid target; there is no manual trigger for this button.
 - SD-card staging targets are generated from the real Steam libraries; an automatic staging move on a real SD card still needs verification on SteamOS.
-- SteamOS Game Mode has not been tested. R2/L2 triggers work via SteamOS input handling; other controller interactions with Vortex UI elements have not been fully tested.
+- SteamOS Game Mode is only partially verified; see [Known limitations](limitations.md). R2/L2 triggers work via SteamOS input handling; other controller interactions with Vortex UI elements have not been fully tested.
 
 ## Troubleshooting staging
 

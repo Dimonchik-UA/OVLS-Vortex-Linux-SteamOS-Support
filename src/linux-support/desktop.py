@@ -5,7 +5,8 @@ The module owns exactly three user-level artifacts:
   * ``$XDG_DATA_HOME/ovls/ovls-nxm`` — small wrapper around ``ovls.py nxm``;
   * ``$XDG_DATA_HOME/applications/ovls-nxm.desktop`` — protocol handler entry;
   * ``$XDG_DATA_HOME/ovls/nxm-previous-default`` — previous handler name, so
-    uninstall can restore it when it still exists.
+    uninstall can restore it when it still exists. An optional third line marks
+    that the one-time Flatpak portal repair has already been considered.
 
 Registration uses ``xdg-mime default``. If no previous handler existed, uninstall
 removes only our entry from the user's ``mimeapps.list`` and leaves everything
@@ -28,6 +29,11 @@ HANDLER_NAME = "ovls-nxm"
 SCHEME = "x-scheme-handler/nxm"
 STATE_FILE = "nxm-previous-default"
 BACKUP_SUFFIX = "ovls-backup"
+PORTAL_TABLE = "desktop-used-apps"
+PORTAL_APP_ID = "com.google.Chrome"
+PORTAL_STALE_HANDLER = "steam_http_loader"
+PORTAL_MARKER = "portal-repaired=done"
+PORTAL_TIMEOUT = 15
 
 
 def data_home():
@@ -121,8 +127,8 @@ def _write_text(path, text, mode=None):
         prefix=f".{path.name}-{os.getpid()}-", suffix=".tmp", dir=str(path.parent)
     )
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(text.encode("utf-8"))
         if mode is not None:
             os.chmod(temp_path, mode)
         os.replace(temp_path, path)
@@ -133,8 +139,8 @@ def _write_text(path, text, mode=None):
 
 def _read(path):
     try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
 
 
@@ -147,6 +153,74 @@ def _run_xdg_mime(arguments, runner=None):
         )
     except OSError:
         return None
+
+
+def _run_flatpak(arguments, runner=None):
+    """Return a CompletedProcess, or None when Flatpak is not installed."""
+    if runner is not None:
+        return runner(arguments)
+    if shutil.which("flatpak") is None:
+        return None
+    return subprocess.run(
+        ["flatpak", *arguments],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=PORTAL_TIMEOUT,
+    )
+
+
+def _portal_error(completed):
+    return (getattr(completed, "stderr", "") or "").lower()
+
+
+def _portal_no_entry(completed):
+    return "no entry for" in _portal_error(completed)
+
+
+def _portal_dbus_unavailable(completed):
+    text = _portal_error(completed)
+    return any(token in text for token in ("dbus", "d-bus", "session bus", "autolaunch"))
+
+
+def _parse_portal_rows(output):
+    """Parse the five-column `flatpak permissions` TSV strictly."""
+    rows = []
+    for line in (output or "").splitlines():
+        if not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) != 5:
+            raise ValueError("unexpected portal permission row")
+        table, obj, app_id, choice, _data = fields
+        if table != PORTAL_TABLE or obj != SCHEME:
+            raise ValueError("unexpected portal permission target")
+        parts = choice.split(",")
+        if (
+            len(parts) != 3
+            or not parts[0]
+            or not parts[1].isdigit()
+            or not parts[2].isdigit()
+        ):
+            raise ValueError("unexpected portal choice format")
+        rows.append((app_id, parts[0]))
+    return rows
+
+
+def _chrome_portal_handler(rows):
+    matches = [handler for app_id, handler in rows if app_id == PORTAL_APP_ID]
+    if len(matches) > 1:
+        raise ValueError("ambiguous Chrome portal choice")
+    return matches[0] if matches else None
+
+
+def _portal_skipped_result():
+    return {
+        "status": "skipped",
+        "app_id": PORTAL_APP_ID,
+        "previous_handler": None,
+        "marker": None,
+    }
 
 
 def current_default(runner=None):
@@ -176,62 +250,188 @@ def _update_desktop_database(directory):
         pass
 
 
-def _remove_default_entry():
-    """Remove our handler from the user's mimeapps.list, keeping other entries."""
-    config = config_home() / "mimeapps.list"
-    text = _read(config)
-    if text is None:
-        return False
+def _mimeapps_config_path():
+    return config_home() / "mimeapps.list"
 
+
+def _mimeapps_data_path(applications_dir=None):
+    return _applications_dir(applications_dir) / "mimeapps.list"
+
+
+def _mimeapps_sections(text):
     sections = {}
-    current = None
     order = []
+    current = None
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             current = stripped
-            order.append(current)
-            sections.setdefault(current, [])
+            if current not in sections:
+                sections[current] = []
+                order.append(current)
             continue
         if current is not None:
             sections[current].append(line)
+    return sections, order
 
-    changed = False
-    for section in ("[Default Applications]", "[Added Associations]"):
-        if section not in sections:
+
+def _mimeapps_default(path):
+    """Read our scheme's default from a mimeapps.list without modifying it."""
+    text = _read(path)
+    if text is None:
+        return None
+    sections, _ = _mimeapps_sections(text)
+    for line in sections.get("[Default Applications]", []):
+        stripped = line.strip()
+        if not (
+            stripped.startswith(SCHEME)
+            and stripped[len(SCHEME):].lstrip().startswith("=")
+        ):
             continue
-        rendered = []
-        for line in sections[section]:
-            if not line.strip().startswith(f"{SCHEME}="):
-                rendered.append(line)
-                continue
-            values = [value.strip() for value in line.split("=", 1)[1].split(";")]
-            values = [value for value in values if value and value != HANDLER_ID]
-            if values:
-                rendered.append(f"{SCHEME}=" + ";".join(values) + ";")
-            changed = True
-        sections[section] = rendered
+        values = [value.strip() for value in line.split("=", 1)[1].split(";") if value.strip()]
+        return values[0] if values else None
+    return None
 
-    if not changed:
+
+def _edit_mimeapps(path, handler_id):
+    """Set or remove our scheme default in ``path``, keeping other lines."""
+    text = _read(path)
+    if text is None:
+        if handler_id is None:
+            return False
+        text = ""
+    targets = ("[Default Applications]", "[Added Associations]")
+    output = []
+    seen = set()
+    found = set()
+    current = None
+    if "\r\n" in text:
+        default_newline = "\r\n"
+    elif "\r" in text and "\n" not in text:
+        default_newline = "\r"
+    else:
+        default_newline = "\n"
+
+    def append_line(line):
+        if output and not output[-1].endswith(("\n", "\r")):
+            output[-1] += default_newline
+        output.append(line)
+
+    def finish_section():
+        if current in targets and handler_id is not None and current not in found:
+            append_line(f"{SCHEME}={handler_id}{default_newline}")
+            found.add(current)
+
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            finish_section()
+            current = stripped
+            if current in targets:
+                seen.add(current)
+            output.append(line)
+            continue
+        if (
+            current in targets
+            and stripped.startswith(SCHEME)
+            and stripped[len(SCHEME):].lstrip().startswith("=")
+        ):
+            found.add(current)
+            raw = line.split("=", 1)[1]
+            if line.endswith("\r\n"):
+                newline = "\r\n"
+            elif line.endswith("\n"):
+                newline = "\n"
+            elif line.endswith("\r"):
+                newline = "\r"
+            else:
+                newline = ""
+            if handler_id is None:
+                parts = (raw[:-len(newline)] if newline else raw).split(";")
+                kept = []
+                index = 0
+                while index < len(parts):
+                    part = parts[index]
+                    if part.strip() == HANDLER_ID:
+                        if kept and kept[-1] == "":
+                            kept.pop()
+                        if index + 1 < len(parts) and parts[index + 1] == "":
+                            index += 1
+                        index += 1
+                        continue
+                    kept.append(part)
+                    index += 1
+                body = ";".join(kept)
+                if not body:
+                    continue
+                output.append(line.split("=", 1)[0] + "=" + body + newline)
+                continue
+            values = [value.strip() for value in raw.split(";") if value.strip()]
+            kept_values = [value for value in values if value != HANDLER_ID]
+            kept_values.insert(0, handler_id)
+            trailing = ";" if raw.rstrip().endswith(";") else ""
+            indent = line[: len(line) - len(line.lstrip())]
+            output.append(f"{indent}{SCHEME}={';'.join(kept_values)}{trailing}{newline}")
+            continue
+        output.append(line)
+
+    finish_section()
+    if handler_id is not None:
+        for section in targets:
+            if section not in seen:
+                append_line(f"{section}{default_newline}{SCHEME}={handler_id}{default_newline}")
+
+    rendered = "".join(output)
+    if rendered == text:
         return False
 
-    previous = _mimeapps_backups(config)
+    previous = _mimeapps_backups(path)
     if previous and _read(previous[-1]) == text:
         backup = previous[-1]
     else:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        backup = config.with_name(f"{config.name}.{BACKUP_SUFFIX}-{stamp}")
-        shutil.copy2(config, backup)
+        backup = path.with_name(f"{path.name}.{BACKUP_SUFFIX}-{stamp}")
+        if path.is_file():
+            shutil.copy2(path, backup)
 
-    output = []
-    for section in order:
-        output.append(section)
-        output.extend(sections[section])
-    _write_text(config, "\n".join(output).rstrip("\n") + "\n")
+    _write_text(path, rendered)
     for old in previous:
         if old != backup and old.is_file() and not old.is_symlink():
             old.unlink()
     return True
+
+
+def _remove_default_entry(path=None):
+    """Remove our handler from a mimeapps.list, keeping other entries."""
+    return _edit_mimeapps(path or _mimeapps_config_path(), None)
+
+
+def _read_state():
+    """Return (host previous, data-dir previous); old one-line files stay valid."""
+    text = _read(_state_path())
+    if text is None:
+        return None, None
+    lines = [line.strip() for line in text.splitlines()]
+    host = lines[0] if lines else None
+    data = lines[1] if len(lines) > 1 else None
+    return (host or None), (data or None)
+
+
+def _portal_marker():
+    text = _read(_state_path())
+    if text is None:
+        return None
+    for line in text.splitlines():
+        if line.strip().startswith("portal-repaired="):
+            return line.strip()
+    return None
+
+
+def _write_state(host_previous, data_previous, portal_marker=None):
+    lines = [(host_previous or ""), (data_previous or "")]
+    if portal_marker:
+        lines.append(portal_marker)
+    _write_text(_state_path(), "\n".join(lines) + "\n")
 
 
 def _mimeapps_backups(config):
@@ -244,6 +444,94 @@ def _mimeapps_backups(config):
     return sorted(found)
 
 
+def remove_mimeapps_backups(applications_dir=None):
+    """Delete only OVLS's own ``mimeapps.list.ovls-backup-*`` copies."""
+    removed = []
+    for config in (_mimeapps_config_path(), _mimeapps_data_path(applications_dir)):
+        for path in _mimeapps_backups(config):
+            try:
+                path.unlink()
+                removed.append(str(path))
+            except OSError:
+                pass
+    return removed
+
+
+def repair_portal_nxm_choice(runner=None):
+    """Clear only the known stale Chrome/NXM portal choice, at most once."""
+    result = {
+        "status": "error",
+        "app_id": PORTAL_APP_ID,
+        "previous_handler": None,
+        "marker": None,
+    }
+    if _portal_marker():
+        result["status"] = "skipped"
+        return result
+
+    def read():
+        return _run_flatpak(["permissions", PORTAL_TABLE, SCHEME], runner)
+
+    try:
+        current = read()
+    except (OSError, subprocess.TimeoutExpired):
+        return result
+    if current is None:
+        result["status"] = "unavailable"
+        return result
+    if getattr(current, "returncode", 1) != 0:
+        if _portal_no_entry(current):
+            result["status"] = "unchanged"
+            result["marker"] = PORTAL_MARKER
+        elif _portal_dbus_unavailable(current):
+            result["status"] = "unavailable"
+        return result
+    try:
+        handler = _chrome_portal_handler(_parse_portal_rows(getattr(current, "stdout", "")))
+    except ValueError:
+        return result
+    if handler != PORTAL_STALE_HANDLER:
+        result["status"] = "unchanged"
+        result["previous_handler"] = handler
+        result["marker"] = PORTAL_MARKER
+        return result
+
+    result["previous_handler"] = handler
+    try:
+        removed = _run_flatpak(
+            ["permission-remove", "--", PORTAL_TABLE, SCHEME, PORTAL_APP_ID], runner
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return result
+    if removed is None:
+        result["status"] = "unavailable"
+        return result
+    if getattr(removed, "returncode", 1) != 0:
+        if _portal_dbus_unavailable(removed):
+            result["status"] = "unavailable"
+        return result
+
+    try:
+        check = read()
+    except (OSError, subprocess.TimeoutExpired):
+        return result
+    if check is None:
+        return result
+    if getattr(check, "returncode", 1) != 0:
+        if _portal_no_entry(check):
+            result["status"] = "cleared"
+            result["marker"] = PORTAL_MARKER
+        return result
+    try:
+        remaining = _chrome_portal_handler(_parse_portal_rows(getattr(check, "stdout", "")))
+    except ValueError:
+        return result
+    if remaining != PORTAL_STALE_HANDLER:
+        result["status"] = "cleared"
+        result["marker"] = PORTAL_MARKER
+    return result
+
+
 def install_handler(
     prefix,
     project_root,
@@ -252,21 +540,26 @@ def install_handler(
     register=True,
     runner=None,
     ovls_py=None,
+    portal_runner=None,
 ):
     wrapper = _wrapper_path()
     desktop = _desktop_path(applications_dir)
     state = _state_path()
+    data_mimeapps = _mimeapps_data_path(applications_dir)
     if ovls_py is None:
         ovls_py = Path(project_root) / layout.CODE_TREE / "ovls.py"
     wrapper_text = _render_wrapper(ovls_py, prefix)
     desktop_text = _render_desktop(wrapper)
 
     previous = current_default(runner) if register else None
+    data_previous = _mimeapps_default(data_mimeapps) if register else None
     changed = (
         _read(wrapper) != wrapper_text
         or _read(desktop) != desktop_text
     )
-    registration_needed = bool(register and previous != HANDLER_ID)
+    registration_needed = bool(
+        register and (previous != HANDLER_ID or data_previous != HANDLER_ID)
+    )
 
     result = {
         "status": "would_install" if dry_run else "installed",
@@ -275,15 +568,18 @@ def install_handler(
         "wrapper": str(wrapper),
         "desktop": str(desktop),
         "previous": previous,
+        "data_previous": data_previous,
         "registered": previous == HANDLER_ID,
+        "data_registered": data_previous == HANDLER_ID,
         "changed": changed,
+        "portal": _portal_skipped_result(),
     }
     if dry_run:
         result["status"] = "would_install" if changed or registration_needed else "unchanged"
         return result
 
     if register and not state.is_file():
-        _write_text(state, (previous or "") + "\n")
+        _write_state(previous, data_previous)
     if changed:
         _write_text(wrapper, wrapper_text, 0o755)
         _write_text(desktop, desktop_text, 0o644)
@@ -291,13 +587,27 @@ def install_handler(
     registered = previous == HANDLER_ID
     if register and not registered:
         registered = _set_default(HANDLER_ID, runner)
-    if registered:
+    data_registered = data_previous == HANDLER_ID
+    if register and not data_registered:
+        _edit_mimeapps(data_mimeapps, HANDLER_ID)
+        data_registered = _mimeapps_default(data_mimeapps) == HANDLER_ID
+    if registered or data_registered:
         _update_desktop_database(desktop.parent)
 
     result["registered"] = registered
+    result["data_registered"] = data_registered
+    portal = (
+        repair_portal_nxm_choice(portal_runner)
+        if register and (registered or data_registered)
+        else _portal_skipped_result()
+    )
+    result["portal"] = portal
+    if portal["marker"]:
+        host_saved, data_saved = _read_state()
+        _write_state(host_saved, data_saved, portal["marker"])
     if not changed and not registration_needed:
         result["status"] = "unchanged"
-    elif register and not registered:
+    elif register and (not registered or not data_registered):
         result["status"] = "attention_required"
     return result
 
@@ -306,11 +616,14 @@ def handler_state(applications_dir=None, register=True, runner=None):
     wrapper = _wrapper_path()
     desktop = _desktop_path(applications_dir)
     current = current_default(runner) if register else None
+    data_default = _mimeapps_default(_mimeapps_data_path(applications_dir)) if register else None
     present = wrapper.is_file() and desktop.is_file()
     registered = (not register) or current == HANDLER_ID
-    if present and registered:
+    data_registered = (not register) or data_default == HANDLER_ID
+    checks = (present, registered, data_registered)
+    if all(checks):
         status = "ok"
-    elif present or registered:
+    elif any(checks):
         status = "incomplete"
     else:
         status = "missing"
@@ -322,6 +635,8 @@ def handler_state(applications_dir=None, register=True, runner=None):
         "desktop": str(desktop),
         "current_default": current,
         "registered": registered,
+        "data_default": data_default,
+        "data_registered": data_registered,
     }
 
 
@@ -334,10 +649,8 @@ def remove_handler(
     wrapper = _wrapper_path()
     desktop = _desktop_path(applications_dir)
     state = _state_path()
-    previous = None
-    state_text = _read(state)
-    if state_text is not None:
-        previous = state_text.strip() or None
+    previous, data_previous = _read_state()
+    portal_marker = _portal_marker() if state.is_file() else None
 
     result = {
         "status": "would_remove" if dry_run else "removed",
@@ -346,17 +659,37 @@ def remove_handler(
         "wrapper": str(wrapper),
         "desktop": str(desktop),
         "restored": None,
+        "data_restored": None,
+        "portal": "kept_user_choice" if portal_marker else "not_applicable",
     }
     if dry_run:
         return result
 
-    current = current_default(runner) if register else None
-    if register and current == HANDLER_ID:
-        if previous and previous != HANDLER_ID and _desktop_file(previous, applications_dir):
-            if _set_default(previous, runner):
-                result["restored"] = previous
-        if result["restored"] is None:
-            _remove_default_entry()
+    if register:
+        current = current_default(runner)
+        if current == HANDLER_ID:
+            if previous and previous != HANDLER_ID and _desktop_file(previous, applications_dir):
+                if _set_default(previous, runner):
+                    result["restored"] = previous
+            if result["restored"] is None:
+                _remove_default_entry(_mimeapps_config_path())
+
+        data_mimeapps = _mimeapps_data_path(applications_dir)
+        if _mimeapps_default(data_mimeapps) == HANDLER_ID:
+            if (
+                data_previous
+                and data_previous != HANDLER_ID
+                and _desktop_file(data_previous, applications_dir)
+            ):
+                if _edit_mimeapps(data_mimeapps, data_previous):
+                    result["data_restored"] = data_previous
+            if result["data_restored"] is None:
+                _edit_mimeapps(data_mimeapps, None)
+
+        # A secondary association keeps the dead handler id after the files are
+        # gone. Clean it from both lists regardless of which handler is default.
+        _edit_mimeapps(_mimeapps_config_path(), None)
+        _edit_mimeapps(data_mimeapps, None)
 
     for path in (wrapper, desktop, state):
         if path.exists():

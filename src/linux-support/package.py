@@ -20,8 +20,9 @@ Updates are transactional: the new tree is staged and verified first, the
 previous managed files are copied to ``backups/<timestamp>/app`` and any error
 restores the previous working copy instead of leaving a partially updated one.
 
-Install and update also (re)create the desktop shortcuts; uninstall removes only
-OVLS-owned shortcuts after the prefix integration is gone. Running
+Install and update also (re)create the desktop shortcuts and update the Steam
+non-Steam shortcut for the selected prefix; uninstall removes only OVLS-owned
+shortcuts after the prefix integration is gone. Running
 ``install(update=True)`` from the installed copy refreshes the prefix components
 and shortcuts without copying the package over itself.
 """
@@ -43,7 +44,9 @@ import layout
 import proton
 import shortcuts
 import steam
+import steam_shortcuts
 import tempfiles
+import updater
 
 APP_DIR = Path("ovls")
 SUPPORT_TREE = layout.CODE_TREE
@@ -130,7 +133,17 @@ def load_prefix():
     return str(value) if value else None
 
 
-def save_prefix(prefix):
+def load_steam_shortcut_appid():
+    try:
+        data = json.loads(config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data.get("steam_shortcut_appid")
+
+
+def save_prefix(prefix, steam_shortcut_appid=None):
     path = config_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -139,6 +152,8 @@ def save_prefix(prefix):
     if not isinstance(data, dict):
         data = {}
     data["prefix"] = str(Path(prefix).expanduser().resolve())
+    if steam_shortcut_appid is not None:
+        data["steam_shortcut_appid"] = steam_shortcut_appid
     path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(path.parent, 0o700)
     _write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", 0o600)
@@ -834,6 +849,18 @@ def remove_copy(root=None):
     }
 
 
+def _remove_empty_dir(root):
+    """Remove an OVLS directory only when it is empty (or already gone)."""
+    root = Path(root)
+    if not root.exists():
+        return True
+    try:
+        root.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def _is_log_file(name, base):
     """True for ``base`` itself or one of its rotated copies ``base.1``…``base.N``."""
     if name == base:
@@ -903,6 +930,186 @@ def _backup_root(stamp):
     return str(backups_root() / stamp / "extension")
 
 
+def remove_backups(root=None):
+    """Delete OVLS backup snapshots and Steam baseline/pending after reporting.
+
+    Unknown files in ``backups/`` are kept: they are not OVLS-owned.
+    """
+    root = Path(root) if root is not None else backups_root()
+    removed = []
+    if not root.is_dir() or root.is_symlink():
+        return {"path": str(root), "removed": removed, "exists": root.exists()}
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return {"path": str(root), "removed": removed, "exists": root.exists()}
+    baseline_names = (steam_shortcuts.BASELINE_NAME, steam_shortcuts.PENDING_NAME)
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_dir() and not _BACKUP_STAMP_RE.match(entry.name):
+            continue
+        if entry.is_file() and entry.name not in baseline_names:
+            continue
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+            removed.append(str(entry))
+        except OSError:
+            pass
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+    return {"path": str(root), "removed": removed, "exists": root.exists()}
+
+
+def _remove_update_cache_files():
+    """Remove the update cache and its atomic-write leftovers."""
+    removed = []
+    try:
+        updater.invalidate_cache()
+    except OSError:
+        pass
+    cache = updater.cache_path()
+    directory = cache.parent
+    if not directory.is_dir():
+        return removed
+    pattern = re.compile(
+        r"\.update-check-\d{1,10}-[a-z0-9_]{8}\.tmp\Z"
+    )
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if not pattern.match(entry.name) or entry.is_symlink() or not entry.is_file():
+            continue
+        try:
+            entry.unlink()
+            removed.append(str(entry))
+        except OSError:
+            pass
+    return removed
+
+
+def _remove_owned_temp_files():
+    """Remove OVLS-created files in the system temporary directory."""
+    removed = []
+    directory = Path(tempfile.gettempdir())
+    update_dir = re.compile(r"ovls-update-\d{1,10}-[a-z0-9_]{8}\Z")
+    help_file = re.compile(r"ovls-help-[a-z0-9_]{8}\.txt\Z")
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if entry.is_symlink():
+            continue
+        if entry.is_dir() and update_dir.match(entry.name):
+            try:
+                shutil.rmtree(entry)
+                removed.append(str(entry))
+            except OSError:
+                pass
+        elif entry.is_file() and help_file.match(entry.name):
+            try:
+                entry.unlink()
+                removed.append(str(entry))
+            except OSError:
+                pass
+    return removed
+
+
+def _remove_owned_probe_files():
+    """Remove only diagnostic probes with OVLS names and expected contents."""
+    removed = []
+    directories = (
+        app_root(),
+        desktop.data_home(),
+        desktop.config_home(),
+        desktop.state_home(),
+    )
+    for directory in directories:
+        case_dir = directory / ".ovls_case_test"
+        if case_dir.is_dir() and not case_dir.is_symlink():
+            try:
+                if not any(case_dir.iterdir()):
+                    case_dir.rmdir()
+                    removed.append(str(case_dir))
+            except OSError:
+                pass
+        for name in (".ovls_hardlink_src", ".ovls_hardlink_dst"):
+            path = directory / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                if path.read_bytes() != b"test":
+                    continue
+                path.unlink()
+                removed.append(str(path))
+            except OSError:
+                pass
+    return removed
+
+
+def _remove_registry_backups(prefix):
+    """Remove only Wine-registry backups and temps created by OVLS."""
+    removed = []
+    if not prefix:
+        return removed
+    system_reg = Path(prefix) / "pfx" / "system.reg"
+    backup = system_reg.with_name(system_reg.name + ".ovls-backup")
+    if backup.is_file() and not backup.is_symlink():
+        try:
+            backup.unlink()
+            removed.append(str(backup))
+        except OSError:
+            pass
+    directory = system_reg.parent
+    pattern = re.compile(r"\.system\.reg-\d{1,10}-[a-z0-9_]{8}\.ovls\.tmp\Z")
+    if not directory.is_dir():
+        return removed
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if not pattern.match(entry.name) or entry.is_symlink() or not entry.is_file():
+            continue
+        try:
+            entry.unlink()
+            removed.append(str(entry))
+        except OSError:
+            pass
+    return removed
+
+
+def _steam_cancel_result(target_prefix):
+    """Operation cancelled before any component changed."""
+    return {
+        "status": "cancelled",
+        "reason": "steam_running",
+        "message": (
+            "Steam was still open after "
+            f"{steam_shortcuts.STEAM_WAIT_SECONDS} seconds; "
+            "nothing was installed or changed."
+        ),
+        "prefix": str(target_prefix) if target_prefix else None,
+        "copy": {"status": "skipped"},
+        "installation": {"status": "skipped", "extension": {"status": "skipped"}},
+        "nxm_handler": {"status": "skipped"},
+        "shortcuts": {"status": "skipped"},
+        "steam_shortcut": {
+            "status": "skipped",
+            "reason": "steam_running",
+            "artwork": {"status": "skipped", "reason": "steam_running"},
+        },
+    }
+
+
 def install(package_root=None, prefix=None, dry_run=False, update=False):
     package = Path(package_root).expanduser().resolve() if package_root else layout.ROOT
     root = app_root()
@@ -920,6 +1127,9 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
     target_prefix = detect_prefix(prefix)
     if target_prefix is None:
         raise ValueError(prefix_search_message(prefix))
+
+    if not dry_run and not steam_shortcuts.wait_until_closed():
+        return _steam_cancel_result(target_prefix)
 
     stamp = _stamp()
     if same:
@@ -962,6 +1172,23 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             dry_run=True,
             ovls_py=str(installed_entry_point() if same else (root / OVLS_PY)),
         )
+        try:
+            steam_shortcut = steam_shortcuts.integrate(
+                target_prefix,
+                saved_appid=load_steam_shortcut_appid(),
+                stamp=stamp,
+                dry_run=True,
+                wait=False,
+            )
+        except Exception as exc:
+            steam_shortcut = {
+                "status": "attention_required",
+                "reason": str(exc),
+                "appid": None,
+                "path": None,
+                "backup": None,
+                "changed": False,
+            }
         return {
             "status": install_result.get("status", "ok"),
             "dry_run": True,
@@ -970,6 +1197,7 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             "installation": install_result,
             "nxm_handler": handler,
             "shortcuts": shortcuts.install(dry_run=True),
+            "steam_shortcut": steam_shortcut,
         }
 
     if not dry_run:
@@ -1018,7 +1246,22 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             "skipped": [],
             "shortcuts": [],
         }
-    save_prefix(target_prefix)
+    try:
+        steam_shortcut = steam_shortcuts.integrate(
+            target_prefix,
+            saved_appid=load_steam_shortcut_appid(),
+            stamp=stamp,
+        )
+    except Exception as exc:
+        steam_shortcut = {
+            "status": "attention_required",
+            "reason": str(exc),
+            "appid": None,
+            "path": None,
+            "backup": None,
+            "changed": False,
+        }
+    save_prefix(target_prefix, steam_shortcut_appid=steam_shortcut.get("appid"))
     return {
         "status": install_result.get("status", "ok"),
         "prefix": str(target_prefix),
@@ -1026,6 +1269,7 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         "installation": install_result,
         "nxm_handler": handler,
         "shortcuts": shortcut_result,
+        "steam_shortcut": steam_shortcut,
     }
 
 
@@ -1033,6 +1277,17 @@ def verify(prefix=None):
     target_prefix = detect_prefix(prefix)
     copy_state = manifest_status()
     shortcut_state = shortcuts.status()
+    try:
+        steam_shortcut_state = steam_shortcuts.status(
+            target_prefix, saved_appid=load_steam_shortcut_appid()
+        )
+    except Exception as exc:
+        steam_shortcut_state = {
+            "status": "attention_required",
+            "reason": str(exc),
+            "appid": None,
+            "path": None,
+        }
     wrapper = desktop._wrapper_path()
     wrapper_text = _read_text(wrapper) or ""
     autonomous = str(installed_entry_point()) in wrapper_text
@@ -1045,6 +1300,7 @@ def verify(prefix=None):
             "prefix": None,
             "copy": copy_state,
             "shortcuts": shortcut_state,
+            "steam_shortcut": steam_shortcut_state,
             "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         }
     try:
@@ -1060,12 +1316,14 @@ def verify(prefix=None):
             "prefix": str(target_prefix),
             "copy": copy_state,
             "shortcuts": shortcut_state,
+            "steam_shortcut": steam_shortcut_state,
             "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         }
     ok = (
         installed["status"] == "ok"
         and copy_state["status"] == "ok"
         and shortcut_state["status"] == "ok"
+        and steam_shortcut_state["status"] != "attention_required"
         and autonomous
     )
     return {
@@ -1073,6 +1331,7 @@ def verify(prefix=None):
         "prefix": str(target_prefix),
         "copy": copy_state,
         "shortcuts": shortcut_state,
+        "steam_shortcut": steam_shortcut_state,
         "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         "installation": installed,
     }
@@ -1102,23 +1361,62 @@ def uninstall(prefix=None):
             "copy_kept": True,
         }
     try:
-        installed = installer.uninstall(str(target_prefix), with_desktop=True)
-    except (OSError, ValueError) as exc:
-        return {
-            "status": "blocked",
-            "reason": "uninstall_failed",
-            "message": str(exc),
-            "copy_kept": True,
+        steam_restore = steam_shortcuts.restore(
+            prefix=str(target_prefix),
+            saved_appid=load_steam_shortcut_appid(),
+            timeout=None,
+        )
+    except Exception as exc:
+        steam_restore = {
+            "status": "attention_required",
+            "reason": f"restore_error: {exc}",
+            "baseline": None,
+            "restored": [],
+            "unrestored": [{"element": "steam_integration", "reason": str(exc)}],
         }
-    shortcuts_result = shortcuts.remove()
-    copy_result = remove_copy()
-    logs_result = remove_user_logs()
-    remove_config()
-    return {
+    steam_message = None
+    if steam_restore.get("reason") == "no_baseline":
+        steam_message = (
+            "Original Steam shortcut/artwork state is unknown (no baseline); "
+            "automatic restoration was not possible."
+        )
+    # Build the report before deleting any backup: every element that could not
+    # be restored must already be listed when its recovery copy is removed.
+    result = {
         "status": "ok",
         "prefix": str(target_prefix),
-        "installation": installed,
-        "shortcuts": shortcuts_result,
-        "copy": copy_result,
-        "logs": logs_result,
+        "steam_restore": steam_restore,
+        "steam_restore_message": steam_message,
+        "unrestored": list(steam_restore.get("unrestored") or []),
     }
+    try:
+        installed = installer.uninstall(str(target_prefix), with_desktop=True)
+    except (OSError, ValueError) as exc:
+        result.update(
+            status="blocked",
+            reason="uninstall_failed",
+            message=str(exc),
+            copy_kept=True,
+        )
+        return result
+    result.update(
+        installation=installed,
+        shortcuts=shortcuts.remove(),
+        copy=remove_copy(),
+        logs=remove_user_logs(),
+    )
+    remove_config()
+    result["cleanup"] = {
+        "mime_backups": desktop.remove_mimeapps_backups(),
+        "update_cache_files": _remove_update_cache_files(),
+        "temp_files": _remove_owned_temp_files(),
+        "steam_temp_files": steam_shortcuts.cleanup_orphaned_temps(),
+        "probe_files": _remove_owned_probe_files(),
+        "registry_backups": _remove_registry_backups(target_prefix),
+        "backups": remove_backups(),
+    }
+    result["empty_dirs_removed"] = {
+        "data": _remove_empty_dir(desktop.data_home() / APP_DIR),
+        "state": _remove_empty_dir(desktop.state_home() / APP_DIR),
+    }
+    return result

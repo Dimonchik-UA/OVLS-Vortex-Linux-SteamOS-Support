@@ -28,6 +28,8 @@ import installer
 import launcher
 import layout
 import package
+import steam
+import steam_shortcuts
 import updater
 
 TITLE = "OVLS"
@@ -199,25 +201,27 @@ def action_help():
         Path(temp_name).unlink(missing_ok=True)
 
 
-def _require_prefix():
+def _require_prefix(save=True):
     prefix = package.detect_prefix()
     if prefix:
-        try:
-            package.save_prefix(prefix)
-        except OSError as exc:
-            launcher.show_message(f"Could not save the prefix setting:\n{exc}")
-            return None
+        if save:
+            try:
+                package.save_prefix(prefix)
+            except OSError as exc:
+                launcher.show_message(f"Could not save the prefix setting:\n{exc}")
+                return None
         return prefix
     candidates = package.detect_prefix_candidates()
     if len(candidates) > 1:
         prefix = choose_prefix(candidates)
         if not prefix:
             return None
-        try:
-            package.save_prefix(prefix)
-        except OSError as exc:
-            launcher.show_message(f"Could not save the prefix setting:\n{exc}")
-            return None
+        if save:
+            try:
+                package.save_prefix(prefix)
+            except OSError as exc:
+                launcher.show_message(f"Could not save the prefix setting:\n{exc}")
+                return None
         return prefix
     launcher.show_message(
         "Vortex not found. Add vortex-setup-*.exe as a non-Steam game in Steam, "
@@ -234,11 +238,12 @@ def _require_prefix():
             f"{chosen}"
         )
         return None
-    try:
-        package.save_prefix(chosen)
-    except OSError as exc:
-        launcher.show_message(f"Could not save the prefix setting:\n{exc}")
-        return None
+    if save:
+        try:
+            package.save_prefix(chosen)
+        except OSError as exc:
+            launcher.show_message(f"Could not save the prefix setting:\n{exc}")
+            return None
     return Path(chosen).expanduser().resolve()
 
 
@@ -255,8 +260,16 @@ def _shortcut_notes(shortcut_result):
     return lines
 
 
+def warn_steam_running():
+    if steam_shortcuts._steam_running():
+        launcher.show_info(
+            "Steam is running. Close it to continue.\n"
+            "OVLS will wait up to five minutes before cancelling."
+        )
+
+
 def action_install():
-    prefix = _require_prefix()
+    prefix = _require_prefix(save=False)
     if not prefix:
         return
     if not launcher.vortex_exe(prefix).is_file():
@@ -266,12 +279,22 @@ def action_install():
     if info["running_vortex"]:
         launcher.show_message("Vortex is running. Close it and try again.")
         return
+    warn_steam_running()
     update = _installed()
     try:
         result = package.install(prefix=str(prefix), update=update)
     except (OSError, ValueError) as exc:
         launcher.show_message(f"Installation failed:\n{exc}")
         return
+    if result.get("status") == "cancelled":
+        launcher.show_message(
+            result.get("message") or "Operation cancelled; nothing was changed."
+        )
+        return
+    try:
+        package.save_prefix(prefix)
+    except OSError as exc:
+        launcher.show_message(f"Could not save the prefix setting:\n{exc}")
     shortcuts = result.get("shortcuts") or {}
     ext_status = result["installation"]["extension"]["status"]
     extension_ok = ext_status in ("installed", "unchanged", "would_install")
@@ -286,12 +309,31 @@ def action_install():
         f"Extension: {ext_status}",
         f"NXM: {result['nxm_handler']['status']}",
         f"Shortcuts: {shortcuts.get('status', 'unknown')}",
+        f"Steam shortcut: {(result.get('steam_shortcut') or {}).get('status', 'unknown')}",
+        f"Steam artwork: {(((result.get('steam_shortcut') or {}).get('artwork') or {}).get('status', 'unknown'))}",
     ]
     notes = _shortcut_notes(shortcuts)
+    steam = result.get("steam_shortcut") or {}
+    steam_reason = steam.get("reason")
+    if steam_reason:
+        notes.append(f"Steam shortcut: {steam_reason}")
+    artwork = steam.get("artwork") or {}
+    if artwork.get("reason"):
+        notes.append(f"Steam artwork: {artwork['reason']}")
+    if steam.get("baseline"):
+        notes.append(f"Steam baseline: {steam['baseline'].get('status', 'unknown')}")
+    if steam.get("pending"):
+        notes.append(f"Steam restore pending: {steam['pending'].get('reason', 'unknown')}")
     if notes:
         lines.extend(["", *notes])
     text = "\n".join(lines)
-    if extension_ok and result.get("status") == "ok" and shortcuts.get("status") == "ok":
+    steam_status = (result.get("steam_shortcut") or {}).get("status")
+    if (
+        extension_ok
+        and result.get("status") == "ok"
+        and shortcuts.get("status") == "ok"
+        and steam_status not in ("attention_required", "skipped")
+    ):
         launcher.show_info(text)
     else:
         launcher.show_message(text)
@@ -311,9 +353,12 @@ def action_verify():
         "Verification completed: " + ("OK" if ok else "needs attention"),
         "",
         f"Prefix: {result.get('prefix') or prefix}",
+        f"Proton: {steam.proton_display_name(steam.selected_proton_name(prefix))}",
         f"OVLS version: {updater.current_local_version() or 'unknown'}",
         f"Code copy: {result['copy']['status']}",
         f"Shortcuts: {result['shortcuts']['status']}",
+        f"Steam shortcut: {(result.get('steam_shortcut') or {}).get('status', 'unknown')}",
+        f"Steam artwork: {(((result.get('steam_shortcut') or {}).get('artwork') or {}).get('status', 'unknown'))}",
     ]
     installed = result.get("installation")
     if installed:
@@ -329,6 +374,13 @@ def action_verify():
     for key, item in result["shortcuts"]["files"].items():
         if item["status"] != "ok":
             lines.append(f"  {key}: {item['status']} — {item['path']}")
+    steam_info = result.get("steam_shortcut") or {}
+    steam_reason = steam_info.get("reason")
+    if steam_reason:
+        lines.append(f"Steam shortcut reason: {steam_reason}")
+    artwork_reason = (steam_info.get("artwork") or {}).get("reason")
+    if artwork_reason:
+        lines.append(f"Steam artwork reason: {artwork_reason}")
     text = "\n".join(lines)
     if ok:
         launcher.show_info(text)
@@ -360,15 +412,37 @@ def action_uninstall():
         )
         return
     shortcuts = result.get("shortcuts") or {}
-    launcher.show_info(
-        "Components removed.\n\n"
-        f"Extension: {result['installation']['extension']['status']}\n"
-        f"NXM: {result['installation']['nxm_handler']['status']}\n"
-        f"Shortcut files removed: {len(shortcuts.get('removed', []))}\n\n"
-        "Vortex and prefix were not changed.\n\n"
-        "The installed OVLS copy was removed. You can leave this window open "
-        "to install the components again."
+    installation = result.get("installation") or {}
+    nxm = installation.get("nxm_handler") or {}
+    steam_restore = result.get("steam_restore") or {}
+    lines = [
+        "Components removed.",
+        "",
+        f"Extension: {(installation.get('extension') or {}).get('status', 'unknown')}",
+        f"NXM: {nxm.get('status', 'unknown')}",
+        f"Shortcut files removed: {len(shortcuts.get('removed', []))}",
+        f"Steam shortcut restore: {steam_restore.get('status', 'unknown')}",
+        f"NXM portal: {nxm.get('portal', 'not_applicable')}",
+    ]
+    if result.get("steam_restore_message"):
+        lines.append(result["steam_restore_message"])
+    for item in steam_restore.get("unrestored") or []:
+        lines.append(f"  Not restored: {item.get('element')} — {item.get('reason')}")
+    lines.extend(
+        [
+            "",
+            "Vortex and prefix were not changed.",
+            "",
+            "The installed OVLS copy was removed. You can leave this window open "
+            "to install the components again.",
+        ]
     )
+    show = (
+        launcher.show_message
+        if steam_restore.get("unrestored") or result.get("steam_restore_message")
+        else launcher.show_info
+    )
+    show("\n".join(lines))
 
 
 def run(argv=None):

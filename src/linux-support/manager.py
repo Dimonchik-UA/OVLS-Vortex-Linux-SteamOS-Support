@@ -30,6 +30,7 @@ import package
 import registry
 import setup_ui
 import state_v2
+import steam
 import updater
 
 TITLE = "OVLS"
@@ -105,27 +106,28 @@ def current_prefix():
     return package.detect_prefix()
 
 
-def _require_prefix():
+def _require_prefix(save=True):
     prefix = current_prefix()
     if prefix:
         saved = package.load_prefix()
-        try:
-            if not saved or Path(saved).expanduser().resolve() != prefix:
+        if save and (not saved or Path(saved).expanduser().resolve() != prefix):
+            try:
                 package.save_prefix(prefix)
-        except OSError as exc:
-            launcher.show_message(f"Could not save the prefix setting:\n{exc}")
-            return None
+            except OSError as exc:
+                launcher.show_message(f"Could not save the prefix setting:\n{exc}")
+                return None
         return prefix
     candidates = package.detect_prefix_candidates()
     if len(candidates) > 1:
         prefix = setup_ui.choose_prefix(candidates)
         if not prefix:
             return None
-        try:
-            package.save_prefix(prefix)
-        except OSError as exc:
-            launcher.show_message(f"Could not save the prefix setting:\n{exc}")
-            return None
+        if save:
+            try:
+                package.save_prefix(prefix)
+            except OSError as exc:
+                launcher.show_message(f"Could not save the prefix setting:\n{exc}")
+                return None
         return prefix
     if not candidates:
         launcher.show_message(
@@ -143,11 +145,12 @@ def _require_prefix():
             f"{chosen}"
         )
         return None
-    try:
-        package.save_prefix(chosen)
-    except OSError as exc:
-        launcher.show_message(f"Could not save the prefix setting:\n{exc}")
-        return None
+    if save:
+        try:
+            package.save_prefix(chosen)
+        except OSError as exc:
+            launcher.show_message(f"Could not save the prefix setting:\n{exc}")
+            return None
     return Path(chosen).expanduser().resolve()
 
 
@@ -300,7 +303,7 @@ def _github_release_install(prefix):
 
 
 def action_install(prefix=None):
-    prefix = prefix or _require_prefix()
+    prefix = prefix or _require_prefix(save=False)
     if not prefix:
         return
     if not launcher.vortex_exe(prefix).is_file():
@@ -318,6 +321,7 @@ def action_install(prefix=None):
     if info["running_vortex"]:
         launcher.show_message("Vortex is running. Close it and try again.")
         return
+    setup_ui.warn_steam_running()
 
     # If a verified GitHub release update is available, offer it through the
     # existing Install / Update action. Refusal/unknown/unavailable keeps the
@@ -365,6 +369,16 @@ def action_install(prefix=None):
             launcher.show_message(f"Installation failed:\n{exc}")
             return
 
+    if result.get("status") == "cancelled":
+        launcher.show_message(
+            result.get("message") or "Operation cancelled; nothing was changed."
+        )
+        return
+    try:
+        package.save_prefix(prefix)
+    except OSError as exc:
+        launcher.show_message(f"Could not save the prefix setting:\n{exc}")
+
     # A startup check may still be writing its result. Let it finish before
     # clearing the cache, otherwise it can recreate a stale "update_available"
     # entry after this successful install.
@@ -377,7 +391,8 @@ def action_install(prefix=None):
 
     shortcuts = result.get("shortcuts") or {}
     gh = result.get("github_update") or {}
-    ext_status = result["installation"]["extension"]["status"]
+    installation = result.get("installation") or {}
+    ext_status = (installation.get("extension") or {}).get("status", "unknown")
     extension_ok = ext_status in ("installed", "unchanged", "would_install")
     title = "Components updated."
     if not extension_ok:
@@ -386,20 +401,37 @@ def action_install(prefix=None):
         version = gh.get("version") or "new version"
         title = f"OVLS update installed ({version})."
 
+    steam = result.get("steam_shortcut") or {}
+    steam_artwork = steam.get("artwork") or {}
     lines = [
         title,
         "",
-        f"Extension: {result['installation']['extension']['status']}",
-        f"NXM: {result['nxm_handler']['status']}",
+        f"Extension: {ext_status}",
+        f"NXM: {(result.get('nxm_handler') or {}).get('status', 'unknown')}",
         f"Shortcuts: {shortcuts.get('status', 'unknown')}",
-        f"Installed copy: {result['copy']['app']}",
+        f"Installed copy: {(result.get('copy') or {}).get('app', 'unknown')}",
+        f"Steam shortcut: {steam.get('status', 'unknown')}",
+        f"Steam artwork: {steam_artwork.get('status', 'unknown')}",
     ]
     notes = _shortcut_notes(shortcuts)
+    if steam.get("reason"):
+        notes.append(f"Steam shortcut: {steam['reason']}")
+    if steam_artwork.get("reason"):
+        notes.append(f"Steam artwork: {steam_artwork['reason']}")
+    if steam.get("baseline"):
+        notes.append(f"Steam baseline: {steam['baseline'].get('status', 'unknown')}")
+    if steam.get("pending"):
+        notes.append(f"Steam restore pending: {steam['pending'].get('reason', 'unknown')}")
     if notes:
         lines.extend(["", *notes])
     if cache_warning:
         lines.extend(["", cache_warning])
-    if extension_ok and shortcuts.get("status") == "ok":
+    if (
+        extension_ok
+        and result.get("status") == "ok"
+        and shortcuts.get("status") == "ok"
+        and steam.get("status") == "ok"
+    ):
         launcher.show_info("\n".join(lines))
     else:
         launcher.show_message("\n".join(lines))
@@ -422,9 +454,12 @@ def action_verify():
         "Verification completed: " + ("OK" if ok else "needs attention"),
         "",
         f"Prefix: {result.get('prefix') or prefix}",
+        f"Proton: {steam.proton_display_name(steam.selected_proton_name(prefix))}",
         f"OVLS version: {updater.current_local_version() or 'unknown'}",
         f"Code copy: {result['copy']['status']}",
         f"Shortcuts: {result['shortcuts']['status']}",
+        f"Steam shortcut: {(result.get('steam_shortcut') or {}).get('status', 'unknown')}",
+        f"Steam artwork: {(((result.get('steam_shortcut') or {}).get('artwork') or {}).get('status', 'unknown'))}",
     ]
     installed = result.get("installation")
     if installed:
@@ -441,6 +476,13 @@ def action_verify():
     for key, item in result["shortcuts"]["files"].items():
         if item["status"] != "ok":
             lines.append(f"  {key}: {item['status']} — {item['path']}")
+    steam_info = result.get("steam_shortcut") or {}
+    steam_reason = steam_info.get("reason")
+    if steam_reason:
+        lines.append(f"Steam shortcut reason: {steam_reason}")
+    artwork_reason = (steam_info.get("artwork") or {}).get("reason")
+    if artwork_reason:
+        lines.append(f"Steam artwork reason: {artwork_reason}")
     text = "\n".join(lines)
     if ok:
         launcher.show_info(text)
@@ -469,16 +511,38 @@ def action_uninstall():
         )
         return False
     shortcuts = result.get("shortcuts") or {}
-    launcher.show_info(
-        "Components removed.\n\n"
-        f"Extension: {result['installation']['extension']['status']}\n"
-        f"NXM: {result['installation']['nxm_handler']['status']}\n"
-        f"Shortcut files removed: {len(shortcuts.get('removed', []))}\n\n"
-        "Vortex and prefix were not changed.\n\n"
-        "OVLS Manager will now close: its installed copy has been removed.\n"
-        "To reinstall, run from the package directory:\n"
-        "bash install.sh install"
+    installation = result.get("installation") or {}
+    nxm = installation.get("nxm_handler") or {}
+    steam_restore = result.get("steam_restore") or {}
+    lines = [
+        "Components removed.",
+        "",
+        f"Extension: {(installation.get('extension') or {}).get('status', 'unknown')}",
+        f"NXM: {nxm.get('status', 'unknown')}",
+        f"Shortcut files removed: {len(shortcuts.get('removed', []))}",
+        f"Steam shortcut restore: {steam_restore.get('status', 'unknown')}",
+        f"NXM portal: {nxm.get('portal', 'not_applicable')}",
+    ]
+    if result.get("steam_restore_message"):
+        lines.append(result["steam_restore_message"])
+    for item in steam_restore.get("unrestored") or []:
+        lines.append(f"  Not restored: {item.get('element')} — {item.get('reason')}")
+    lines.extend(
+        [
+            "",
+            "Vortex and prefix were not changed.",
+            "",
+            "OVLS Manager will now close: its installed copy has been removed.\n"
+            "To reinstall, run from the package directory:\n"
+            "bash install.sh install",
+        ]
     )
+    show = (
+        launcher.show_message
+        if steam_restore.get("unrestored") or result.get("steam_restore_message")
+        else launcher.show_info
+    )
+    show("\n".join(lines))
     return True
 
 

@@ -19,6 +19,8 @@ This checks:
 - **Extension**: the Vortex Extension is installed in your prefix
 - **Vortex uninstall key**: the Vortex uninstall key in the prefix is present and correct
 - **NXM handler**: the `nxm://` protocol handler is registered correctly
+- **Steam non-Steam shortcut**: whether the existing Vortex shortcut was integrated; `skipped` means no matching shortcut was found, `attention_required` means the file could not be integrated or a previous restore is still pending. A running Steam is handled before Install / Update: waiting too long cancels the whole operation.
+- **Steam Library artwork**: whether the four appid-prefixed PNGs are present in that Steam user's `config/grid/`; reported as `skipped` when no matching shortcut exists or `attention_required` when a write fails or a restore is pending
 - **Steam library**: shown in OVLS Manager only; the installer's Verify does not show this line
 
 For most problems, run **Install / Update** from OVLS Manager or `bash install.sh update` to repair the installation. This is **not** guaranteed for the Extension `host.json` states described below.
@@ -84,7 +86,9 @@ OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe
 
 ### NXM links do not open in Vortex
 
-The NXM handler may not be registered. **Solution:** Run **Install / Update** from OVLS Manager or `bash install.sh install --prefix <your-prefix>` to re-register the handler.
+If **Verify** reports the NXM handler as not `ok`, run **Install / Update** from OVLS Manager or `bash install.sh install --prefix <your-prefix>` to re-register it. Re-registration fixes handler registration only.
+
+If the handler is already `ok` in SteamOS Game Mode, this is not a registration problem: NXM delivery is verified only when Vortex is already open, and delivery with Vortex closed or window visibility is not guaranteed. See [Known limitations](limitations.md).
 
 ### OVLS Manager will not open
 

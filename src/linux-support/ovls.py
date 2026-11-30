@@ -221,19 +221,10 @@ def cmd_verify(args):
 
 
 def cmd_uninstall(args):
-    try:
-        result = installer.uninstall(
-            args.prefix,
-            with_desktop=not args.no_desktop,
-            applications_dir=args.desktop_dir,
-        )
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        handler = result.get("nxm_handler", {})
-        print(f"NXM handler: {handler.get('status', 'unknown')}", file=sys.stderr)
-        return 0
-    except (OSError, ValueError) as exc:
-        print(f"Uninstallation failed: {exc}", file=sys.stderr)
-        return 2
+    """Uninstall through the same full scenario as ``package uninstall``."""
+    return cmd_package(
+        argparse.Namespace(package_command="uninstall", prefix=args.prefix, dry_run=False)
+    )
 
 
 def cmd_package(args):
@@ -414,19 +405,9 @@ def main():
 
     p = sub.add_parser(
         "uninstall",
-        help="Remove OVLS Extension and NXM handler, keep Steam config and Vortex registration",
+        help="Full OVLS uninstall (same scenario as 'package uninstall')",
     )
     p.add_argument("--prefix", required=True, help="Proton compatdata directory containing pfx/")
-    p.add_argument(
-        "--no-desktop",
-        action="store_true",
-        help="Keep the nxm:// desktop handler installed",
-    )
-    p.add_argument(
-        "--desktop-dir",
-        default=None,
-        help="Applications directory for the NXM handler (defaults to XDG data home)",
-    )
 
     p = sub.add_parser(
         "package",

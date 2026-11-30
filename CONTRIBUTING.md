@@ -7,11 +7,13 @@ Thank you for your interest in contributing to OVLS (Vortex Linux Support). This
 To contribute to OVLS, you will need:
 
 - **Linux** (SteamOS 3.x Desktop Mode or compatible Linux distribution)
-- **Python 3** — OVLS is written in Python 3; additional dependencies may apply, verify before contributing
+- **Python 3.14** — the version pinned by CI (`actions/setup-python@v7`); OVLS is written in Python 3
 - **Steam** and **official Vortex** installed in a Proton prefix
 - **Proton-GE** (preferring "latest") for testing; **Proton 11.0** as fallback (Proton 11.0, Hotfix, Experimental showed window issues in testing)
 - **kdialog** or **zenity** (for graphical dialogs; CLI works without either)
 - **Git** — for version control of the project repository
+- **Node.js 26.13.1** — pinned by CI (`actions/setup-node@v7`); required by the Extension staging harness tests
+- **desktop-file-utils** — installed by CI (`apt-get install -y -qq desktop-file-utils`); required by `tests/package/test_build_package.py::test_desktop_launcher_is_valid`
 
 ## Project Structure
 
@@ -41,7 +43,7 @@ Before contributing, read the following documentation:
 
 ## Making Changes
 
-1. Fork the repository (when public)
+1. Fork the repository
 2. Create a feature branch from the main branch
 3. Make your changes
 4. Test your changes locally
@@ -55,8 +57,21 @@ Before submitting changes:
 - Test Vortex launch through OVLS
 - Test Extension installation and removal
 - Test NXM handler registration
-- Verify that the official Vortex executable and settings are not modified by OVLS (the Extension is installed into Vortex's plugin directory)
+- Verify that the official Vortex executable and installation settings are not modified by OVLS; the Extension is installed into Vortex's plugin directory and writes `settings.mods.installPath[gameId]` only when the user accepts its `Move staging folder` notification
 - Test on multiple Proton versions (Proton-GE preferring "latest", Proton 11.0, Proton Hotfix, Proton Experimental) if possible
+
+### Reproducible CI checks
+
+Run the same commands as `.github/workflows/ci.yml` from the repository root:
+
+```bash
+python3 -m unittest discover -s tests/package -p 'test_*.py'
+python3 -m unittest discover -s tests/installer -p 'test_*.py'
+python3 scripts/build_package.py --archive
+sha256sum -c SHA256SUMS
+```
+
+The last command runs in `dist/` (CI sets `working-directory: dist`); the other three run in the repository root.
 
 ## Reporting Issues
 

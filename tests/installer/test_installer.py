@@ -294,7 +294,11 @@ class InstallerTest(unittest.TestCase):
 
         with mock.patch.object(desktop, "_update_desktop_database"), mock.patch.object(
             desktop, "current_default", return_value=None
-        ), mock.patch.object(desktop, "_set_default", return_value=True):
+        ), mock.patch.object(desktop, "_set_default", return_value=True), mock.patch.object(
+            desktop,
+            "repair_portal_nxm_choice",
+            return_value={"status": "skipped", "marker": None},
+        ):
             result = installer.install(
                 str(self.prefix),
                 str(SOURCE),

@@ -54,10 +54,26 @@ class BackupCleanupTest(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
+        # The host may have a real Steam process running; install/update must
+        # not wait for it in an isolated test tree.
+        self.steam_patcher = mock.patch.object(
+            package.steam_shortcuts, "_steam_running", lambda: False
+        )
+        self.steam_patcher.start()
+        self.addCleanup(self.steam_patcher.stop)
+
         # Mock desktop.data_home() to return our test data dir
         self.desktop_patcher = mock.patch.object(desktop, "data_home", return_value=self.data)
         self.desktop_patcher.start()
         self.addCleanup(self.desktop_patcher.stop)
+
+        self.portal_patcher = mock.patch.object(
+            desktop,
+            "repair_portal_nxm_choice",
+            return_value={"status": "skipped", "marker": None},
+        )
+        self.portal_patcher.start()
+        self.addCleanup(self.portal_patcher.stop)
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -254,7 +270,7 @@ class BackupCleanupTest(unittest.TestCase):
         support = pkg_root / "src" / "linux-support"
         support.mkdir(parents=True)
         (support / "ovls.py").write_text("print('test')\n")
-        (support / "core.py").write_text('VERSION = "0.5.0"\n')
+        (support / "core.py").write_text('VERSION = "0.6.0"\n')
 
         prefix = self.root / "compatdata"
         pfx = prefix / "pfx"
@@ -327,7 +343,7 @@ class BackupCleanupTest(unittest.TestCase):
         support = pkg_root / "src" / "linux-support"
         support.mkdir(parents=True)
         (support / "ovls.py").write_text("print('test')\n")
-        (support / "core.py").write_text('VERSION = "0.5.0"\n')
+        (support / "core.py").write_text('VERSION = "0.6.0"\n')
 
         prefix = self.root / "compatdata"
         pfx = prefix / "pfx"

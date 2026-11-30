@@ -22,8 +22,9 @@ jobs:
         with:
           python-version: "3.14"
 
-      # The Node harnesses are wrapped by tests/installer/test_*_harness.py.
-      # Without setup-node those tests are skipped, so pin the locally verified runtime.
+      # The Node harness is invoked by tests/installer/test_extension_host.py
+      # (StagingFixHarnessTest). Without setup-node that test is skipped, so pin
+      # the locally verified runtime.
       - uses: actions/setup-node@v7
         with:
           node-version: "26.13.1"

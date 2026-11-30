@@ -1,6 +1,6 @@
 # NXM Integration
 
-OVLS registers an `nxm://` protocol handler so that clicking **"Download with Vortex"** buttons on Nexus Mods opens the link in the official Vortex running through Proton.
+OVLS registers an `nxm://` protocol handler for **"Download with Vortex"** buttons on Nexus Mods so the link can be passed to the official Vortex running through Proton. Handler registration and verification are the same in Desktop Mode and Game Mode; actual delivery depends on the environment. In SteamOS Game Mode it is verified only when Vortex is already open; see [Known limitations](limitations.md).
 
 ## How NXM works
 
@@ -8,8 +8,8 @@ When you click an `nxm://` link on Nexus Mods:
 
 1. Your desktop environment opens the OVLS NXM handler (`ovls-nxm.desktop`).
 2. The handler runs `ovls.py nxm --prefix <your-prefix> --uri "nxm://..."`.
-3. OVLS launches or focuses the official Vortex and passes the download request to it.
-4. Vortex downloads and installs the mod through its normal Windows flow.
+3. OVLS passes the URI to Vortex. In Desktop Mode the launch path can start Vortex with the link when Vortex is not running; this was observed in the test environment. In SteamOS Game Mode delivery is verified only when Vortex is already open; with Vortex closed it is not guaranteed in the test environment and no OVLS fix is implemented.
+4. When the link reaches Vortex, Vortex downloads and installs the mod through its normal Windows flow.
 
 ## How OVLS registers NXM
 
@@ -19,9 +19,15 @@ OVLS installs three files:
 |------|----------|---------|
 | `ovls-nxm` | `~/.local/share/ovls/ovls-nxm` | Wrapper script that runs `ovls.py nxm --prefix ... --uri "$1"` |
 | `ovls-nxm.desktop` | `~/.local/share/applications/ovls-nxm.desktop` | Desktop entry declaring the `nxm://` protocol handler (hidden from the applications menu; `NoDisplay=true`) |
-| `nxm-previous-default` | `~/.local/share/ovls/nxm-previous-default` | Remembers your previous `nxm://` handler so OVLS can restore it on uninstall |
+| `nxm-previous-default` | `~/.local/share/ovls/nxm-previous-default` | Stores the previous handler for `~/.config/mimeapps.list` (first line) and for `~/.local/share/applications/mimeapps.list` (second line, if present) so OVLS can restore both on uninstall. An optional third line records that the one-time portal check has already been done. |
 
-Registration uses `xdg-mime default` and does not create a `mimeapps.list` backup. A `mimeapps.list.ovls-backup-<UTC>` copy is made only by the uninstall fallback, when OVLS is the current default handler and restoring the previous handler did not succeed; if OVLS is not the current default, no backup is made. This copy is a recovery point: OVLS does not restore `mimeapps.list` from it automatically. If no previous `nxm://` handler existed, uninstall removes only OVLS's entry from your `mimeapps.list` and leaves everything else intact.
+OVLS sets the default in two places: with `xdg-mime default` in `$XDG_CONFIG_HOME/mimeapps.list`, and directly in `$XDG_DATA_HOME/applications/mimeapps.list`. The second entry is needed by sandboxed browsers such as Flatpak Chrome, which read the data directory. Both edits touch only the `x-scheme-handler/nxm` lines and leave other associations intact. Each file keeps at most one `mimeapps.list.ovls-backup-<UTC>` recovery copy when it changes; OVLS does not restore from those copies automatically. If no previous handler existed in a file, uninstall removes only OVLS's own entry from that file.
+
+## Flatpak Chrome portal choice
+
+Flatpak Chrome can keep its own remembered `nxm://` handler in the portal permission store. During Install / Update, OVLS checks that store once. It removes a choice **only** when all of these match exactly: table `desktop-used-apps`, object `x-scheme-handler/nxm`, app `com.google.Chrome`, and handler `steam_http_loader`. Any other handler — including a choice you made yourself — is left untouched.
+
+After that stale choice is cleared, the portal may show an application chooser the next time you click an NXM link. Select **OVLS NXM Handler** (or `ovls-nxm.desktop`). OVLS performs this cleanup on a best-effort basis: if Flatpak or D-Bus is unavailable, or the command fails, installation continues and the check can be retried on the next Install / Update. Uninstall never restores or removes a portal choice.
 
 ## Installing or updating the NXM handler
 
@@ -45,10 +51,13 @@ Running **Uninstall** in OVLS Manager or `bash install.sh uninstall` removes:
 - `~/.local/share/applications/ovls-nxm.desktop` (the desktop entry)
 - `~/.local/share/ovls/nxm-previous-default` (the state file)
 
-If OVLS was previously your default `nxm://` handler, uninstall tries to restore it, but only if its name is still saved in `nxm-previous-default`, the corresponding `.desktop` file exists, and switching back with `xdg-mime` succeeds. If any of those conditions fails, OVLS simply removes its own entry from `mimeapps.list` and does not guarantee that the previous handler is restored. If OVLS was not the default, it also just removes its entry. One `mimeapps.list.ovls-backup-*` copy is kept as a recovery point.
+For each of the two files where OVLS is the current default, uninstall tries to restore the saved handler, but only if its name is recorded in `nxm-previous-default`, its `.desktop` file still exists, and switching back succeeds. Otherwise OVLS removes its own `ovls-nxm.desktop` entry from the `x-scheme-handler/nxm` line in both `mimeapps.list` files, even when another application is the default; other handlers are preserved, but the previous handler is not guaranteed to be restored. State files from older versions contain a single line; those are still read, and the data-directory entry is simply removed on uninstall. `mimeapps.list.ovls-backup-*` copies are temporary recovery points: they are removed during uninstall after any data that could not be restored has been reported.
 
 ## Known limitations
 
 - OVLS registers `nxm://` only for your desktop user. It does not modify system-wide handler configuration.
 - If another application later registers itself as the default `nxm://` handler, OVLS will no longer receive links. Re-run **Install / Update** to re-register.
-- OVLS does not modify the official Vortex application files; it installs its own Extension into Vortex's plugin directory and provides an external desktop handler that receives an `nxm://` link and launches Vortex with it. The OVLS Extension is not involved in passing NXM links, and there is no two-way IPC channel between the Python side and the Extension.
+- A browser that was already running when OVLS changed the handler may need a restart before it picks up the new default.
+- The portal cleanup is best-effort. It clears only the known stale `steam_http_loader` choice for Flatpak Chrome and NXM; it does not guarantee that a link clicked in SteamOS Game Mode reaches Vortex.
+- SteamOS Game Mode is only partially verified: NXM delivery, mod downloads and text input work with Vortex already open. Closed-Vortex delivery and window visibility are not guaranteed. See [Known limitations](limitations.md).
+- OVLS does not modify the official Vortex application files; it installs its own Extension into Vortex's plugin directory and provides an external desktop handler that receives an `nxm://` link and passes it to Vortex. The OVLS Extension is not involved in passing NXM links, and there is no two-way IPC channel between the Python side and the Extension.

@@ -44,6 +44,11 @@ class SetupUiTest(unittest.TestCase):
         )
         self.steam_root.start()
         self.addCleanup(self.steam_root.stop)
+        steam_running = mock.patch.object(
+            setup_ui.steam_shortcuts, "_steam_running", return_value=False
+        )
+        self.steam_running = steam_running.start()
+        self.addCleanup(steam_running.stop)
         self.prefix = _make_prefix(self.root)
         self.other = _make_prefix(self.root, "other")
 
@@ -101,6 +106,21 @@ class SetupUiTest(unittest.TestCase):
         manifest.write_text("", encoding="utf-8")
         return manifest
 
+    def _install_result(self, steam_status="ok", reason=None):
+        return {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "copy": {"status": "installed"},
+            "installation": {"extension": {"status": "installed"}},
+            "nxm_handler": {"status": "installed"},
+            "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {
+                "status": steam_status,
+                "reason": reason,
+                "artwork": {"status": "ok", "reason": None},
+            },
+        }
+
     def test_install_from_package_copies_the_tree(self):
         result = {
             "status": "ok",
@@ -116,6 +136,108 @@ class SetupUiTest(unittest.TestCase):
         install.assert_called_once_with(prefix=str(self.prefix), update=False)
         self.show_info.assert_called_once()
         self.assertIn("Installation completed", self.show_info.call_args[0][0])
+
+    def test_install_shows_ordinary_dialog_when_steam_is_running(self):
+        self.steam_running.return_value = True
+        with mock.patch.object(
+            setup_ui.package, "install", return_value=self._install_result()
+        ) as install:
+            setup_ui.action_install()
+
+        self.show_info.assert_any_call(
+            "Steam is running. Close it to continue.\n"
+            "OVLS will wait up to five minutes before cancelling."
+        )
+        install.assert_called_once_with(prefix=str(self.prefix), update=False)
+
+    def test_install_cancelled_by_steam_reports_without_component_summary(self):
+        result = {
+            "status": "cancelled",
+            "reason": "steam_running",
+            "message": "Steam was still open; nothing was changed.",
+        }
+        with mock.patch.object(setup_ui.package, "install", return_value=result):
+            setup_ui.action_install()
+
+        text = self.show_message.call_args[0][0]
+        self.assertIn("nothing was changed", text)
+        self.assertNotIn("Extension:", text)
+        self.show_info.assert_not_called()
+
+    def test_install_cancelled_by_steam_does_not_create_config(self):
+        self.assertFalse(package.config_path().exists())
+        result = {
+            "status": "cancelled",
+            "reason": "steam_running",
+            "message": "Steam was still open; nothing was changed.",
+        }
+        with mock.patch.object(setup_ui.package, "install", return_value=result) as install:
+            setup_ui.action_install()
+
+        install.assert_called_once()
+        self.assertFalse(package.config_path().exists())
+
+    def test_install_cancelled_by_steam_keeps_existing_config_bytes(self):
+        package.save_prefix(self.other)
+        before = package.config_path().read_bytes()
+        result = {
+            "status": "cancelled",
+            "reason": "steam_running",
+            "message": "Steam was still open; nothing was changed.",
+        }
+        with mock.patch.object(setup_ui.package, "install", return_value=result):
+            setup_ui.action_install()
+
+        self.assertEqual(package.config_path().read_bytes(), before)
+        self.assertIn(str(self.other), package.config_path().read_text(encoding="utf-8"))
+
+    def test_install_shows_info_when_steam_shortcut_is_ok(self):
+        with mock.patch.object(
+            setup_ui.package, "install", return_value=self._install_result()
+        ):
+            setup_ui.action_install()
+
+        self.show_info.assert_called_once()
+        self.show_message.assert_not_called()
+        self.assertIn("Steam shortcut: ok", self.show_info.call_args[0][0])
+        self.assertIn("Steam artwork: ok", self.show_info.call_args[0][0])
+
+    def test_install_reports_skipped_artwork_without_blocking_success(self):
+        result = self._install_result()
+        result["steam_shortcut"]["artwork"] = {
+            "status": "skipped",
+            "reason": "steam_running",
+        }
+        with mock.patch.object(setup_ui.package, "install", return_value=result):
+            setup_ui.action_install()
+
+        self.show_info.assert_called_once()
+        self.show_message.assert_not_called()
+        text = self.show_info.call_args[0][0]
+        self.assertIn("Steam artwork: skipped", text)
+        self.assertIn("Steam artwork: steam_running", text)
+
+    def test_install_shows_warning_when_steam_shortcut_is_skipped(self):
+        result = self._install_result("skipped", "steam_running")
+        with mock.patch.object(setup_ui.package, "install", return_value=result):
+            setup_ui.action_install()
+
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+        text = self.show_message.call_args[0][0]
+        self.assertIn("Steam shortcut: skipped", text)
+        self.assertIn("steam_running", text)
+
+    def test_install_shows_warning_when_steam_shortcut_needs_attention(self):
+        result = self._install_result("attention_required", "not_integrated")
+        with mock.patch.object(setup_ui.package, "install", return_value=result):
+            setup_ui.action_install()
+
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+        text = self.show_message.call_args[0][0]
+        self.assertIn("Steam shortcut: attention_required", text)
+        self.assertIn("not_integrated", text)
 
     def test_install_with_stale_extension_shows_warning(self):
         result = {
@@ -373,6 +495,33 @@ class SetupUiTest(unittest.TestCase):
         self.assertIn("can leave this window open", text)
         self.show_message.assert_not_called()
 
+    def test_uninstall_reports_missing_baseline_and_unrestored_elements(self):
+        self._manifest()
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "installation": {
+                "extension": {"status": "removed"},
+                "nxm_handler": {"status": "removed", "portal": "kept_user_choice"},
+            },
+            "shortcuts": {"removed": []},
+            "steam_restore": {
+                "status": "attention_required",
+                "reason": "no_baseline",
+                "unrestored": [{"element": "shortcut:Exe", "reason": "modified_since_ovls"}],
+            },
+            "steam_restore_message": "Original Steam shortcut/artwork state is unknown.",
+        }
+        with mock.patch.object(setup_ui.package, "uninstall", return_value=result):
+            setup_ui.action_uninstall()
+
+        text = self.show_message.call_args[0][0]
+        self.assertIn("Original Steam shortcut/artwork state is unknown", text)
+        self.assertIn("shortcut:Exe", text)
+        self.assertIn("modified_since_ovls", text)
+        self.assertIn("kept_user_choice", text)
+        self.show_info.assert_not_called()
+
     def test_verify_reports_attention_required(self):
         result = {
             "status": "attention_required",
@@ -388,6 +537,31 @@ class SetupUiTest(unittest.TestCase):
         self.assertIn("needs attention", text)
         self.assertIn("copy_missing", text)
 
+    def test_verify_shows_steam_shortcut_status_and_reason(self):
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "copy": {"status": "unchanged"},
+            "shortcuts": {"status": "ok", "files": {}},
+            "steam_shortcut": {
+                "status": "attention_required",
+                "reason": "not_integrated",
+                "artwork": {"status": "skipped", "reason": "artwork_not_installed"},
+            },
+        }
+        with mock.patch.object(setup_ui.package, "verify", return_value=result), \
+                mock.patch.object(
+                    setup_ui.updater, "current_local_version", return_value="0.6.0"
+                ):
+            setup_ui.action_verify()
+
+        self.show_info.assert_called_once()
+        text = self.show_info.call_args[0][0]
+        self.assertIn("Steam shortcut: attention_required", text)
+        self.assertIn("Steam shortcut reason: not_integrated", text)
+        self.assertIn("Steam artwork: skipped", text)
+        self.assertIn("Steam artwork reason: artwork_not_installed", text)
+
     def test_verify_shows_exactly_one_local_version_line(self):
         result = {
             "status": "ok",
@@ -397,23 +571,27 @@ class SetupUiTest(unittest.TestCase):
         }
         with mock.patch.object(setup_ui.package, "verify", return_value=result), \
                 mock.patch.object(
-                    setup_ui.updater, "current_local_version", return_value="0.5.0"
-                ) as version:
+                    setup_ui.updater, "current_local_version", return_value="0.6.0"
+                ) as version, mock.patch.object(
+                    setup_ui.steam, "selected_proton_name", return_value="GE-Proton9-2"
+                ) as selected_proton:
             setup_ui.action_verify()
 
         version.assert_called_once_with()
+        selected_proton.assert_called_once_with(self.prefix)
         lines = self.show_info.call_args[0][0].splitlines()
         self.assertEqual(
             [line for line in lines if line.startswith("OVLS version:")],
-            ["OVLS version: 0.5.0"],
+            ["OVLS version: 0.6.0"],
         )
         self.assertEqual(
-            lines[:6],
+            lines[:7],
             [
                 "Verification completed: OK",
                 "",
                 f"Prefix: {self.prefix}",
-                "OVLS version: 0.5.0",
+                "Proton: Proton-GE Latest",
+                "OVLS version: 0.6.0",
                 "Code copy: unchanged",
                 "Shortcuts: ok",
             ],
@@ -434,7 +612,7 @@ class SetupUiTest(unittest.TestCase):
         }
         with mock.patch.object(setup_ui.package, "verify", return_value=result), \
                 mock.patch.object(
-                    setup_ui.updater, "current_local_version", return_value="0.5.0"
+                    setup_ui.updater, "current_local_version", return_value="0.6.0"
                 ):
             setup_ui.action_verify()
             installer_lines = self.show_info.call_args[0][0].splitlines()

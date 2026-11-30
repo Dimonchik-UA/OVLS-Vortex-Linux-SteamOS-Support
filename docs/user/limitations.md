@@ -10,9 +10,17 @@ OVLS does not guarantee that every game will work through Vortex on Linux. Some 
 
 OVLS is tested against specific versions of the official Vortex application. Future versions of Vortex may change their internal structure, extension API, or file layout in ways that break OVLS. OVLS does not guarantee continued functionality after Vortex updates.
 
-## Game Mode not tested
+## SteamOS Game Mode and NXM links
 
-SteamOS Game Mode has not been tested by OVLS. The results described in this document were obtained in Desktop Mode (KDE Plasma). R2/L2 triggers work via SteamOS input handling; other controller interactions with Vortex UI elements have not been fully tested.
+SteamOS Game Mode is only partially verified. With Vortex already open:
+
+- NXM links are passed to Vortex;
+- mods are downloaded;
+- text input in Vortex fields works.
+
+With Vortex closed, NXM delivery is not guaranteed and this scenario has not been fixed. In some cases Vortex can process a link but its window does not appear or is not accessible. The cause of these limitations has not been determined, and full NXM support in Game Mode is not guaranteed.
+
+The keyboard, touch and text-input limitations described in "Input limitations in SteamOS Desktop Mode (KDE Plasma)" apply to Desktop Mode only. They are a separate issue from Game Mode: text input in Vortex fields was verified to work in Game Mode when Vortex is already open. R2/L2 triggers work via SteamOS input handling; other controller interactions with Vortex UI elements have not been fully tested.
 
 ## Staging folder restrictions
 

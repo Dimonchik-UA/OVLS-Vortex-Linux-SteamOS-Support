@@ -107,6 +107,12 @@ class ManagerTest(unittest.TestCase):
         self.detect = detect.start()
         self.addCleanup(detect.stop)
 
+        steam_running = mock.patch.object(
+            manager.setup_ui.steam_shortcuts, "_steam_running", return_value=False
+        )
+        steam_running.start()
+        self.addCleanup(steam_running.stop)
+
         detect_prefix = mock.patch.object(
             manager.package, "detect_prefix", return_value=self.prefix
         )
@@ -132,6 +138,7 @@ class ManagerTest(unittest.TestCase):
             "installation": {"extension": {"status": "unchanged"}},
             "nxm_handler": {"status": "unchanged"},
             "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {"status": "ok", "artwork": {"status": "ok"}},
         }
         with mock.patch.object(manager.package, "install", return_value=result) as install:
             manager.action_install(prefix=str(self.prefix))
@@ -139,6 +146,28 @@ class ManagerTest(unittest.TestCase):
         install.assert_called_once_with(prefix=str(self.prefix), update=True)
         self.show_info.assert_called_once()
         self.show_message.assert_not_called()
+
+    def test_install_shows_ordinary_dialog_when_steam_is_running(self):
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "copy": {"app": str(package.app_root())},
+            "installation": {"extension": {"status": "unchanged"}},
+            "nxm_handler": {"status": "unchanged"},
+            "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {"status": "ok", "artwork": {"status": "ok"}},
+        }
+        with mock.patch.object(
+            manager.setup_ui.steam_shortcuts, "_steam_running", return_value=True
+        ), mock.patch.object(manager, "_available_update_info", return_value=None), \
+                mock.patch.object(manager.package, "install", return_value=result) as install:
+            manager.action_install(prefix=str(self.prefix))
+
+        self.show_info.assert_any_call(
+            "Steam is running. Close it to continue.\n"
+            "OVLS will wait up to five minutes before cancelling."
+        )
+        install.assert_called_once_with(prefix=str(self.prefix), update=True)
 
     def test_install_with_stale_extension_is_not_reported_as_success(self):
         result = {
@@ -148,6 +177,7 @@ class ManagerTest(unittest.TestCase):
             "installation": {"extension": {"status": "stale_host"}},
             "nxm_handler": {"status": "unchanged"},
             "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {"status": "ok", "artwork": {"status": "ok"}},
         }
         with mock.patch.object(manager.package, "install", return_value=result):
             manager.action_install(prefix=str(self.prefix))
@@ -175,6 +205,7 @@ class ManagerTest(unittest.TestCase):
             "installation": {"extension": {"status": "unchanged"}},
             "nxm_handler": {"status": "unchanged"},
             "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {"status": "ok", "artwork": {"status": "ok"}},
         }
         with mock.patch.object(manager.package, "install", return_value=result) as install, \
              mock.patch.object(manager.package, "save_prefix") as save:
@@ -201,6 +232,7 @@ class ManagerTest(unittest.TestCase):
             "installation": {"extension": {"status": "unchanged"}},
             "nxm_handler": {"status": "unchanged"},
             "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {"status": "ok", "artwork": {"status": "ok"}},
         }
         with mock.patch.object(manager.setup_ui, "choose_prefix", return_value=second) as choose, \
              mock.patch.object(manager.package, "install", return_value=result) as install, \
@@ -254,6 +286,46 @@ class ManagerTest(unittest.TestCase):
         install.assert_not_called()
         self.assertIn("is not installed", self.show_message.call_args[0][0])
 
+    def test_install_cancelled_by_steam_is_reported_before_component_summary(self):
+        result = {
+            "status": "cancelled",
+            "reason": "steam_running",
+            "message": "Steam was still open; nothing was changed.",
+        }
+        with mock.patch.object(manager.package, "install", return_value=result):
+            manager.action_install(prefix=str(self.prefix))
+
+        text = self.show_message.call_args[0][0]
+        self.assertIn("nothing was changed", text)
+        self.show_info.assert_not_called()
+
+    def test_install_cancelled_by_steam_does_not_create_config(self):
+        self.assertFalse(package.config_path().exists())
+        result = {
+            "status": "cancelled",
+            "reason": "steam_running",
+            "message": "Steam was still open; nothing was changed.",
+        }
+        with mock.patch.object(manager.package, "install", return_value=result) as install:
+            manager.action_install()
+
+        install.assert_called_once()
+        self.assertFalse(package.config_path().exists())
+
+    def test_install_cancelled_by_steam_keeps_existing_config_bytes(self):
+        package.save_prefix(self.other)
+        before = package.config_path().read_bytes()
+        result = {
+            "status": "cancelled",
+            "reason": "steam_running",
+            "message": "Steam was still open; nothing was changed.",
+        }
+        with mock.patch.object(manager.package, "install", return_value=result):
+            manager.action_install()
+
+        self.assertEqual(package.config_path().read_bytes(), before)
+        self.assertIn(str(self.other), package.config_path().read_text(encoding="utf-8"))
+
     def test_uninstall_blocked_keeps_everything(self):
         result = {"status": "blocked", "message": "prefix not found; kept"}
         with mock.patch.object(manager.package, "uninstall", return_value=result):
@@ -278,6 +350,30 @@ class ManagerTest(unittest.TestCase):
         self.assertIn("3", text)
         self.assertIn("will now close", text)
         self.show_message.assert_not_called()
+
+    def test_uninstall_reports_unrestored_steam_elements(self):
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "installation": {
+                "extension": {"status": "removed"},
+                "nxm_handler": {"status": "removed", "portal": "kept_user_choice"},
+            },
+            "shortcuts": {"removed": []},
+            "copy": {"app_removed": True},
+            "steam_restore": {
+                "status": "attention_required",
+                "unrestored": [{"element": "artwork:123p.png", "reason": "write_failed"}],
+            },
+        }
+        with mock.patch.object(manager.package, "uninstall", return_value=result):
+            manager.action_uninstall()
+
+        text = self.show_message.call_args[0][0]
+        self.assertIn("artwork:123p.png", text)
+        self.assertIn("write_failed", text)
+        self.assertIn("kept_user_choice", text)
+        self.show_info.assert_not_called()
 
     def test_run_closes_after_successful_uninstall(self):
         result = {
@@ -760,7 +856,7 @@ class ManagerTest(unittest.TestCase):
         }
         with mock.patch.object(manager.package, "verify", return_value=result), \
              mock.patch.object(
-                 manager.updater, "current_local_version", return_value="0.5.0"
+                 manager.updater, "current_local_version", return_value="0.6.0"
              ) as version:
             manager.action_verify()
 
@@ -768,9 +864,25 @@ class ManagerTest(unittest.TestCase):
         text = self.show_info.call_args[0][0]
         self.assertEqual(
             [line for line in text.splitlines() if line.startswith("OVLS version:")],
-            ["OVLS version: 0.5.0"],
+            ["OVLS version: 0.6.0"],
         )
         self.show_message.assert_not_called()
+
+    def test_verify_shows_selected_proton_for_prefix(self):
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "copy": {"status": "unchanged"},
+            "shortcuts": {"status": "ok", "files": {}},
+        }
+        with mock.patch.object(manager.package, "verify", return_value=result), \
+             mock.patch.object(
+                 manager.steam, "selected_proton_name", return_value="Proton 11.0-4"
+             ) as selected:
+            manager.action_verify()
+
+        self.assertIn("Proton: Proton 11.0", self.show_info.call_args[0][0])
+        selected.assert_called_once_with(self.prefix)
 
     def test_verify_uses_unknown_when_local_version_is_missing(self):
         result = {
@@ -2021,6 +2133,12 @@ class ManagerGitHubUpdateTest(unittest.TestCase):
         self.detect = detect.start()
         self.addCleanup(detect.stop)
 
+        steam_running = mock.patch.object(
+            manager.setup_ui.steam_shortcuts, "_steam_running", return_value=False
+        )
+        steam_running.start()
+        self.addCleanup(steam_running.stop)
+
         detect_prefix = mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix)
         self.detect_prefix = detect_prefix.start()
         self.detect_prefix_patch = detect_prefix
@@ -2033,6 +2151,7 @@ class ManagerGitHubUpdateTest(unittest.TestCase):
             "installation": {"extension": {"status": "unchanged"}},
             "nxm_handler": {"status": "unchanged"},
             "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {"status": "ok", "artwork": {"status": "ok"}},
         }
 
     def _reset_update_check_state(self):
@@ -2197,6 +2316,7 @@ class ManagerGitHubUpdateTest(unittest.TestCase):
             "installation": {"extension": {"status": "installed"}},
             "nxm_handler": {"status": "installed"},
             "shortcuts": {"status": "ok", "skipped": []},
+            "steam_shortcut": {"status": "ok", "artwork": {"status": "ok"}},
         }
         self.confirm.return_value = True
         with mock.patch.object(manager.updater, "check_for_updates", return_value=fresh) as force_check, \

@@ -14,10 +14,10 @@ The current source layout uses `src/linux-support/` and `src/extension/`; the st
 ## Linux Support Components
 
 ### `core.py`
-Shared constants (`APP_NAME`, `VERSION`, log rotation limits) and rotating-file logging (`setup_logging()`, `print_status()`) for the external component. It does not own user configuration or command dispatch.
+Shared constants (`APP_NAME`, `VERSION`, package-log rotation limits) for the external component. `setup_logging()` configures the rotating `ovls.log` handler; `print_status()` only writes CLI status as JSON to stdout. Launch/NXM log limits are defined in `proton.py`, not here. It does not own user configuration or command dispatch.
 
 ### `desktop.py`
-Desktop integration for the NXM handler: creates the NXM wrapper (`ovls-nxm`) in the OVLS data directory, the hidden `ovls-nxm.desktop` protocol-handler entry in the applications directory, registers `x-scheme-handler/nxm` via `xdg-mime default`, and attempts to restore the previous handler on uninstall only when its saved name is present, the corresponding `.desktop` file exists, and `xdg-mime` switches it back successfully. These NXM artifacts are managed by `desktop.py`, not by the shortcut ownership markers in `shortcuts.py`.
+Desktop integration for the NXM handler: creates the NXM wrapper (`ovls-nxm`) in the OVLS data directory, the hidden `ovls-nxm.desktop` protocol-handler entry in the applications directory, registers `x-scheme-handler/nxm` via `xdg-mime default` in `$XDG_CONFIG_HOME/mimeapps.list` and directly in `$XDG_DATA_HOME/applications/mimeapps.list`, and attempts to restore the previous handler in each file on uninstall only when its saved name is present, the corresponding `.desktop` file exists, and switching back succeeds. These NXM artifacts are managed by `desktop.py`, not by the shortcut ownership markers in `shortcuts.py`.
 
 ### `diagnostics.py`
 System diagnostics: collects Proton version, prefix state, Steam library information, filesystem checks.
@@ -47,7 +47,7 @@ Command-line entry point: subcommands for status, discover, inspect-prefix, laun
 Autonomous package management: stages and verifies the new source tree, backs up managed files and restores them on failure, manages MANIFEST.sha256, handles transactional install/update/verify/uninstall, and calls `installer.py` for components inside the prefix.
 
 ### `proton.py`
-Proton discovery and launch: finds installed Proton tools and resolves the selected tool to an executable. The read-only parsing of Steam's `config.vdf` `CompatToolMapping` and the `compatdata/<appid>/config_info` fallback lives in `steam.py` (`selected_proton_name()`). `proton.py` calls it from `selected_proton()`, then checks that the named tool is installed; the recommended-tool fallback (DW-Proton / Proton-GE, then any available Proton) applies only when no installed tool was selected. Never edits the Steam selection; no specific version is required.
+Proton discovery and launch: finds installed Proton tools and resolves the selected tool to an executable. The read-only parsing of Steam's `config.vdf` `CompatToolMapping` and the `compatdata/<appid>/config_info` fallback lives in `steam.py` (`selected_proton_name()`). `proton.py` calls it from `selected_proton()`, then checks that the named tool is installed; the recommended-tool fallback (DW-Proton / Proton-GE, then any available Proton) applies only when no installed tool was selected. It also owns the launch/NXM log rotation limits and starts the detached `logpump.py` for `spawn_vortex()`. Never edits the Steam selection; no specific version is required.
 
 ### `registry.py`
 Windows registry operations for Proton prefix: creates/repairs uninstall keys.
@@ -65,6 +65,9 @@ The hidden `ovls-nxm.desktop` protocol-handler entry belongs to `desktop.py`, no
 
 ### `steam.py`
 Steam discovery: finds Steam root, library folders, installed games and Vortex prefixes under `steamapps/compatdata/*`.
+
+### `steam_shortcuts.py`
+Integration into an existing Steam non-Steam shortcut: a minimal binary VDF reader/writer preserves unknown fields and trailing bytes, targets one record by the appid of the selected prefix (or the saved `steam_shortcut_appid`), writes a backup and atomically replaces `shortcuts.vdf`. Install / Update first waits up to five minutes for Steam; a timeout cancels the whole operation before components change. Before the first integration an immutable baseline is saved; a failed restore is stored in a separate pending file, blocks shortcut/artwork changes and is retried on the next Install / Update. Uninstall waits for Steam without a time limit and restores only the four OVLS-owned shortcut fields and four artwork files from that baseline, reporting every conflict or unrestored element. For a legacy installation with no baseline, it builds a temporary baseline from the oldest suitable timestamped backup (same user, appid and prefix, no OVLS marker) and runs the same restore logic; it never writes a new permanent baseline.
 
 ### `updater.py`
 GitHub Releases update support for Manager: checks the public `Dimonchik-UA/Vortex-Linux-Support` repository for releases, obtains and verifies the published `SHA256SUMS` for the installer archive, and caches update-check results in the XDG state directory (`$XDG_STATE_HOME/ovls/update-check.json`, with a TTL). Manager uses it to check for updates and to obtain the validated release information needed for an update; the installation itself is performed by `package.install()` called from `manager.py`, not by `updater.py`.

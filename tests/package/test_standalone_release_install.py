@@ -154,6 +154,13 @@ class StandaloneReleaseInstallTest(unittest.TestCase):
             (desktop, "current_default", current_default),
             (desktop, "_set_default", set_default),
             (desktop, "_update_desktop_database", lambda directory: None),
+            # A real Steam process on the host must not block isolated installs.
+            (package.steam_shortcuts, "_steam_running", lambda: False),
+            (
+                desktop,
+                "repair_portal_nxm_choice",
+                lambda *_a, **_k: {"status": "skipped", "marker": None},
+            ),
         ):
             patcher = mock.patch.object(target, name, replacement)
             patcher.start()
@@ -207,6 +214,17 @@ class StandaloneReleaseInstallTest(unittest.TestCase):
         self.assertTrue((self.app / "ovls/extension/info.json").is_file())
         # Assets
         self.assertTrue((self.app / "ovls/assets/ovls.png").is_file())
+        artwork = self.app / "ovls/assets/steam-artwork"
+        self.assertEqual(
+            {path.name for path in artwork.iterdir() if path.is_file()},
+            {
+                "library_grid_600x900.png",
+                "library_header_920x430.png",
+                "library_hero_3840x1240.png",
+                "shortcut_icon_original_256x256.png",
+            },
+        )
+        self.assertFalse((artwork / "README.txt").exists())
 
         # Manifest exists and lists installed files (including key ones)
         manifest = (self.app / "MANIFEST.sha256").read_text(encoding="utf-8")
@@ -366,6 +384,13 @@ class StandaloneUpdaterFlowTest(unittest.TestCase):
             (desktop, "current_default", current_default),
             (desktop, "_set_default", set_default),
             (desktop, "_update_desktop_database", lambda directory: None),
+            # A real Steam process on the host must not block isolated installs.
+            (package.steam_shortcuts, "_steam_running", lambda: False),
+            (
+                desktop,
+                "repair_portal_nxm_choice",
+                lambda *_a, **_k: {"status": "skipped", "marker": None},
+            ),
         ):
             patcher = mock.patch.object(target, name, replacement)
             patcher.start()
@@ -458,9 +483,9 @@ class StandaloneUpdaterFlowTest(unittest.TestCase):
 
         core_file = pkg_root / "ovls" / "core.py"
         core_text = core_file.read_text(encoding="utf-8")
-        self.assertIn('VERSION = "0.5.0"', core_text)
+        self.assertIn('VERSION = "0.6.0"', core_text)
         core_file.write_text(
-            core_text.replace('VERSION = "0.5.0"', 'VERSION = "0.3.1"'),
+            core_text.replace('VERSION = "0.6.0"', 'VERSION = "0.3.1"'),
             encoding="utf-8",
         )
         updater.validate_package_root(pkg_root, expected_version="0.3.1")

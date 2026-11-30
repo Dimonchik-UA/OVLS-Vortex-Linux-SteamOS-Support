@@ -20,11 +20,15 @@ After installation, OVLS creates three shortcuts:
 
 | Shortcut | Location | Purpose |
 |----------|----------|---------|
-| `ovls-vortex.desktop` | Applications menu **and** desktop | Launches the official Vortex through Proton. Name: `Vortex`. Comment: `Official Vortex on Linux`. Categories: `Game;`. |
+| `ovls-vortex.desktop` | Applications menu **and** desktop | Not a supported way to launch Vortex: in testing it did not start Vortex. Use the Steam non-Steam shortcut instead. Name: `Vortex`. Comment: `Official Vortex on Linux`. Categories: `Game;`. |
 | `ovls-manager.desktop` | Applications menu | Opens OVLS Manager for install/update/verify/uninstall and prefix changes. Name: `OVLS Manager`. Comment: `OVLS Manager (Official Vortex Linux Support)`. Categories: `Utility;`. |
-| `ovls-nxm.desktop` | Protocol-handler entry (not shown as a regular application) | Registers the `nxm://` protocol handler so “Download with Vortex” buttons on Nexus Mods open in the official Vortex. Name: `OVLS NXM Handler`. Categories: `Game;`. |
+| `ovls-nxm.desktop` | Protocol-handler entry (not shown as a regular application) | Registers the `nxm://` protocol handler for “Download with Vortex” buttons on Nexus Mods so the link can be passed to the official Vortex. Name: `OVLS NXM Handler`. Categories: `Game;`. |
 
 The OVLS Manager appears in the `Utility;` category of your application menu.
+
+Install and update also update the existing Steam non-Steam shortcut for the Vortex prefix you selected. The shortcut is renamed to `Vortex (OVLS)` and starts the OVLS launcher with the OVLS icon; its Steam appid and Proton prefix are kept. This is the supported way to launch Vortex — the `ovls-vortex.desktop` entry is not. In the same Steam profile, the bundled Library artwork is installed into `config/grid/` under that shortcut's appid. Other shortcuts, games and other Steam users are not changed. Before the first integration OVLS stores the original shortcut fields and artwork state in `~/.local/share/ovls/backups/steam-baseline.json`; updates never overwrite that baseline.
+
+Steam must be closed while these files are changed. Install / Update first shows an information dialog if Steam is running, then waits up to about five minutes for Steam to exit. If Steam closes in time, the operation continues; if it is still open at the timeout, the whole operation is cancelled before any component is changed. Steam is never killed or restarted. If an earlier restore is still pending, OVLS reports the reason, leaves the shortcut and artwork unchanged until the retry succeeds, and continues with the other components. `Verify` shows the Steam shortcut and Steam artwork status.
 
 ## System requirements
 
@@ -58,9 +62,9 @@ Install searches for real Vortex installations: the saved prefix, the legacy loc
 
 ## First launch
 
-After installation, Vortex is available from the desktop and application menu. The OVLS Manager is also available from the application menu.
+After installation, launch Vortex from the Steam non-Steam shortcut `Vortex (OVLS)`, which runs `~/.local/share/ovls/bin/ovls-vortex`. The `ovls-vortex.desktop` entry exists in the applications menu and on the desktop but is **not** a supported launch path: in testing it did not start Vortex; the cause was not investigated. The OVLS Manager is available from the application menu.
 
-OVLS launches Vortex through the Proton tool resolved for the prefix: the explicit Steam selection in `config/config.vdf → CompatToolMapping`, then the tool recorded in `compatdata/<appid>/config_info` when there is no mapping entry (only if that tool is installed). Only when neither source gives an installed Proton does it prefer DW-Proton or Proton-GE, then any other installed Proton. No specific version is required and you do not need to pass `--proton` manually.
+The launcher script used by that Steam shortcut resolves the Proton tool for the prefix: the explicit Steam selection in `config/config.vdf → CompatToolMapping`, then the tool recorded in `compatdata/<appid>/config_info` when there is no mapping entry (only if that tool is installed). Only when neither source gives an installed Proton does it prefer DW-Proton or Proton-GE, then any other installed Proton. No specific version is required and you do not need to pass `--proton` manually.
 
 ## Update
 
@@ -81,38 +85,38 @@ Run:
 bash install.sh verify
 ```
 
-This checks the selected prefix, the installed copy and its version, shortcuts, extension, Vortex uninstall key, and NXM handler. The separate OVLS Manager also shows the Steam library line.
+This checks the selected prefix, the installed copy and its version, desktop shortcuts, extension, Vortex uninstall key, NXM handler, Steam non-Steam shortcut and Steam Library artwork status. `skipped` means there was no matching shortcut to change; `attention_required` means the shortcut or artwork could not be integrated. A running Steam is handled before install/update starts: waiting too long cancels the whole operation. The separate OVLS Manager also shows the Steam library line.
 
 ## Uninstallation
 
 1. Run `install.sh` and choose **Uninstall**.
    Or use the OVLS Manager from the application menu.
-2. Uninstall removes only OVLS-owned files: the installed copy, shortcuts, the NXM handler and its state file, the saved prefix setting, OVLS logs with their rotated copies, and the OVLS Extension (`info.json`, `index.js`, `host.json`) from the Vortex plugin directory. It also removes leftover data of the former JSON IPC channel (`OVLS_IPC_V2` in the Vortex folder) that older OVLS versions created; other files in that folder are kept.
-3. If the selected prefix contains Vortex but no OVLS Extension, uninstall is blocked and all OVLS components are kept.
-4. The following are **not** removed:
-   - Vortex and its prefix
-   - Games, mods, and staging folders
-   - User settings
+2. Uninstall first waits for Steam to close with no time limit; Steam is never killed or restarted. It restores only the four shortcut fields and four artwork files that OVLS changed from the original baseline: a field or artwork file changed by the user afterwards is kept and reported as a conflict. The Non-Steam shortcut itself is never created or deleted. If no baseline exists (legacy installation), OVLS uses the oldest surviving timestamped backup of that shortcut from before OVLS changed it for this uninstall only; if no such backup exists, it reports that the original Steam state is unknown and cannot be restored automatically. Every item that could not be restored is listed in the result before its backup is removed.
+3. Uninstall then removes only OVLS-owned files: the installed copy, shortcuts, the NXM handler and its state file, the saved prefix setting, OVLS logs with their rotated copies (`.1`, `.2`), the update cache, recognized OVLS temporary files (tagged `ovls-update-*` and `ovls-help-*`, shortcut/artwork atomic leftovers and diagnostic probes), `mimeapps.list.ovls-backup-*` copies, recognized registry backups, the Steam baseline and pending files, recognized timestamped backup directories under the default `backups/` root, and the OVLS Extension (`info.json`, `index.js`, `host.json`) from the Vortex plugin directory. It also removes leftover data of the former JSON IPC channel (`OVLS_IPC_V2` in the Vortex folder) that older OVLS versions created; other files in that folder are kept. The OVLS entry is removed from both `mimeapps.list` files even when another application is the default NXM handler. Unknown files in `backups/`, unrelated temporary files such as `.ovls-stage-*` or `.libraryfolders-*.tmp`, and a custom `--backup-root` outside the default directory are not removed by Uninstall. The `backups/`, data and state directories are removed only when they are empty; directories with other files are kept. No manual cleanup is needed for the components listed above.
+4. If the selected prefix contains Vortex but no OVLS Extension, uninstall is blocked and all OVLS components are kept.
+5. The following are **not** removed or rolled back:
+   - Vortex and its prefix, Proton, and `state.v2`
+   - Games, mods, staging folders, and the Vortex setting `settings.mods.installPath`
+   - User settings, other shortcuts, and other Steam profiles
    - The Vortex uninstall registration and Steam's `config/libraryfolders.vdf`
-   - Registry backups: `backups/<timestamp>/registry/` after a package install repair, or a standalone `system.reg.ovls-backup` in the prefix after a direct `ovls.py install` repair without `--backup`
-   - A `mimeapps.list.ovls-backup-<UTC>` recovery copy in `~/.config/`, if the uninstall fallback created one
-   - `backups/` in `~/.local/share/ovls`
 
-The two registry backups come from different paths and are not guaranteed for every install. A package install passes a timestamped backup root, so `installer.py` places the registry copy in `backups/<timestamp>/registry/` only when `registry.ensure_uninstall_key()` actually creates or corrects the Vortex uninstall key. A direct `ovls.py install` passes no backup root unless `--backup` is given: without `--backup`, a repair writes `system.reg.ovls-backup` next to `system.reg` in the prefix; with `--backup`, the copy goes to `<backup-root>/<timestamp>/registry/`. No registry backup is made when the registration is already correct or on a dry run.
+The two registry backups come from different paths and are not guaranteed for every install. A package install passes a timestamped backup root, so `installer.py` places the registry copy in `backups/<timestamp>/registry/` only when `registry.ensure_uninstall_key()` actually creates or corrects the Vortex uninstall key. A direct `ovls.py install` passes no backup root unless `--backup` is given: without `--backup`, a repair writes `system.reg.ovls-backup` next to `system.reg` in the prefix; with `--backup`, the copy goes to `<backup-root>/<timestamp>/registry/`. No registry backup is made when the registration is already correct or on a dry run. Both OVLS-owned copies are removed during uninstall; the Vortex uninstall key in `system.reg` is kept.
 
-NXM handler installation does not create a `mimeapps.list` backup. A `mimeapps.list.ovls-backup-<UTC>` copy is made only by `desktop._remove_default_entry()` immediately before that fallback edits `mimeapps.list` directly during uninstall, and only when OVLS is the current default handler and restoring the previous handler did not succeed. If OVLS is not the current default, no backup is made. This copy is a recovery point: OVLS does not restore `mimeapps.list` from it automatically. Restoring the previous handler is a separate mechanism that uses the saved handler name, checks that its `.desktop` file exists, and switches the default with `xdg-mime`.
+The NXM default is written to `$XDG_CONFIG_HOME/mimeapps.list` with `xdg-mime default` and directly to `$XDG_DATA_HOME/applications/mimeapps.list` (needed by sandboxed browsers such as Flatpak Chrome). Each file keeps at most one `mimeapps.list.ovls-backup-<UTC>` recovery copy when it changes, including the uninstall cleanup that removes OVLS's own entry. These copies are temporary recovery points: OVLS does not restore `mimeapps.list` from them automatically, and uninstall removes them after reporting any data that could not be restored. Restoring the previous handler uses the saved name from `nxm-previous-default`, checks that its `.desktop` file exists, and switches the config-file default with `xdg-mime`. If another handler is the default, uninstall still removes the OVLS entry from both files without touching other handlers. A third line in that state file records that the one-time portal check was considered; older one- and two-line files still work.
+
+Install / Update also checks the Flatpak portal permission store once. It clears only the exact stale choice `desktop-used-apps` / `x-scheme-handler/nxm` / `com.google.Chrome` / `steam_http_loader`; every other handler is left alone. After clearing it, the portal may show an application chooser for the next NXM link — choose **OVLS NXM Handler**. This is best-effort: if Flatpak or D-Bus is unavailable or the command fails, the rest of the installation continues and no marker is written, so the check can be retried. Uninstall reports whether that one-time check was recorded, but never restores or removes a portal choice or any other application's entry.
 
 ## Diagnostics
 
-- Run `bash install.sh verify` to check the installed copy state, extension, NXM, and shortcuts.
+- Run `bash install.sh verify` to check the installed copy state, extension, NXM, desktop shortcuts, Steam non-Steam shortcut and Steam artwork status. The command-line result is JSON (including copy `version`/`version_status` fields); it does not print the GUI status lines `OVLS version:` or `Proton:`. The graphical installer and OVLS Manager show those lines, with `Proton: Proton not detected` when no tool can be determined.
 - Vortex log: `<prefix>/pfx/drive_c/users/<user>/AppData/Roaming/Vortex/vortex.log`. OVLS extension lines start with `OVLS9`.
 - If Vortex shows double window controls, a white band, interface shift, or cursor-click offset, select DW-Proton or Proton-GE for the Vortex shortcut in Steam. For a direct `ovls.py launch` call, `--proton` can override the tool. They are recommendations, not requirements.
 
 ## Known limitations
 
-- OVLS does not modify the official Vortex executable or settings; it installs its own Extension into Vortex's plugin directory. OVLS cannot guarantee compatibility with future versions of Vortex internals.
+- OVLS does not modify the official Vortex executable or settings during installation; it installs its own Extension into Vortex's plugin directory. The Extension can write `settings.mods.installPath[gameId]` only when the user accepts its `Move staging folder` notification. OVLS cannot guarantee compatibility with future versions of Vortex internals.
 - Mod deployment requires the staging folder to be on the same filesystem volume as the game; matching Wine drive letters (`Z:`) are not sufficient. OVLS can offer a staging target from `host.json` v2 for additional Steam libraries, but the automatic move on a physical SD card still needs verification on SteamOS.
-- SteamOS Game Mode has not been tested. R2/L2 triggers work via SteamOS input handling; other controller interactions with Vortex UI elements have not been fully tested.
+- SteamOS Game Mode is only partially verified: with Vortex already open, NXM links reach Vortex, mods download, and text input in Vortex fields works. Closed-Vortex delivery and window visibility are not guaranteed. See [Known limitations](https://github.com/Dimonchik-UA/Vortex-Linux-Support/blob/main/docs/user/limitations.md).
 
 ## Input limitations in SteamOS Desktop Mode (KDE Plasma)
 

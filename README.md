@@ -8,15 +8,17 @@ Repository: https://github.com/Dimonchik-UA/Vortex-Linux-Support
 
 ## What OVLS does
 
-OVLS is not Vortex, and it does not change the official Vortex application files or Vortex user settings. It is a separate, installable layer that adds Linux/SteamOS integration around the official Vortex application; it installs and removes its own Extension separately:
+OVLS is not Vortex, and it does not change the official Vortex application files. Installation does not edit Vortex user settings; the bundled Extension can write `settings.mods.installPath[gameId]` only when the user accepts its `Move staging folder` notification. It is a separate, installable layer that adds Linux/SteamOS integration around the official Vortex application; it installs and removes its own Extension separately:
 
-- **Vortex launcher** (`ovls-vortex.desktop`): Launches the official Vortex through Proton. For the selected prefix OVLS first uses the compatibility tool from Steam's `config/config.vdf → CompatToolMapping`; if there is no entry for that appid, it uses the tool recorded in `compatdata/<appid>/config_info` (accepted only when that tool is installed). Only when neither source yields an installed tool does it prefer a recommended tool (DW-Proton or Proton-GE), then any other installed Proton. No specific Proton version is required; select the tool in Steam. `--proton` is an explicit override only for direct `ovls.py launch` and `ovls.py nxm` calls — the desktop shortcut, Manager and `install.sh` do not accept it. Proton-GE and DW-Proton Latest did not show window issues in testing; Proton 11.0, Hotfix, and Experimental did. Name: `Vortex`. Comment: `Official Vortex on Linux`. Installed in the applications menu **and** on the desktop. Categories: `Game;`.
+- **Vortex desktop entry** (`ovls-vortex.desktop`): created in the applications menu **and** on the desktop (Name: `Vortex`, Comment: `Official Vortex on Linux`, Categories: `Game;`). It is **not a supported way to launch Vortex**: in testing it did not start Vortex, and the cause was not investigated. The supported launch path is the existing Steam non-Steam shortcut for the Vortex prefix (`Vortex (OVLS)`), which runs `~/.local/share/ovls/bin/ovls-vortex`. That launcher script resolves Proton for the selected prefix: first the compatibility tool from Steam's `config/config.vdf → CompatToolMapping`, then — if there is no entry for that appid — the tool recorded in `compatdata/<appid>/config_info` (accepted only when installed). Only when neither source yields an installed tool does it prefer a recommended tool (DW-Proton or Proton-GE), then any other installed Proton. No specific Proton version is required; select the tool in Steam. `--proton` is an explicit override only for direct `ovls.py launch` and `ovls.py nxm` calls — the Steam shortcut, Manager and `install.sh` do not accept it. Proton-GE and DW-Proton Latest did not show window issues in testing; Proton 11.0, Hotfix, and Experimental did. See [Launching Vortex](docs/user/usage.md#launching-vortex).
 - **OVLS Manager** (`ovls-manager.desktop`): Installs or updates the OVLS Extension in the selected Vortex prefix and registers the NXM handler and desktop shortcuts in your user XDG directories; also handles verify, uninstall, and prefix selection. Name: `OVLS Manager`. Comment: `OVLS Manager (Official Vortex Linux Support)`. Installed in the applications menu only. Categories: `Utility;`.
-- **NXM handler** (`ovls-nxm.desktop`): Registers the `nxm://` protocol handler so that “Download with Vortex” buttons on Nexus Mods open in the official Vortex running through Proton. Name: `OVLS NXM Handler`. Installed as a hidden protocol-handler entry (`NoDisplay=true`), not shown as a regular application. Categories: `Game;`.
+- **NXM handler** (`ovls-nxm.desktop`): Registers the `nxm://` protocol handler so that “Download with Vortex” buttons on Nexus Mods can be passed to the official Vortex running through Proton. Name: `OVLS NXM Handler`. Installed as a hidden protocol-handler entry (`NoDisplay=true`), not shown as a regular application. Categories: `Game;`. Game Mode support is only partially verified; see [Known limitations](docs/user/limitations.md).
+
+For the selected Steam non-Steam shortcut, OVLS stores an immutable baseline of the four fields and four Library artwork files it changes, then restores only those items on Uninstall after Steam closes. User-changed fields or artwork are kept and reported; Vortex, its prefix, mods, staging and settings are not removed or rolled back. See [Installation](docs/user/installation.md) and [Usage](docs/user/usage.md).
 
 OVLS installs three shortcuts:
 
-- **Vortex shortcut** — on the desktop and in the applications menu.
+- **Vortex desktop entry** — on the desktop and in the applications menu; not a supported launch path (see [Launching Vortex](docs/user/usage.md#launching-vortex)).
 - **OVLS Manager shortcut** — in the applications menu only.
 - **NXM handler** — a protocol-handler entry, not a regular menu application.
 
@@ -38,7 +40,7 @@ The official Vortex application files are never modified. OVLS adds its own Exte
 OVLS has been tested on:
 
 - **SteamOS 3.x, Desktop Mode (KDE Plasma)** — supported
-- **SteamOS Game Mode** — not tested
+- **SteamOS Game Mode** — partially verified: with Vortex already open, NXM links reach Vortex, mods download, and text input in Vortex fields works. Closed-Vortex delivery and window visibility are not guaranteed. See [Known limitations](docs/user/limitations.md).
 - **DW-Proton Latest** — normal in testing, recommended for use with OVLS
 - **Proton-GE Latest** — normal in testing, recommended for use with OVLS (case-insensitive name match: starts with `GE-Proton` or contains `Proton-GE`)
 - **Proton 11.0** — window display and cursor offset issues observed in testing
@@ -53,7 +55,7 @@ OVLS does not require root access.
 
 ### Compatibility limits
 
-- OVLS does not guarantee compatibility with all games or all versions of Vortex. Game Mode has not been tested.
+- OVLS does not guarantee compatibility with all games or all versions of Vortex; see [Known limitations](docs/user/limitations.md).
 - Mod deployment requires the staging folder and the game to be on the same filesystem volume; matching Wine drive letters under Proton are not sufficient.
 - OVLS can generate staging targets for games in additional Steam libraries, but an automatic staging move on a physical SD card has not been verified in a live Vortex session. See [Staging folder](docs/user/staging.md) and [Known limitations](docs/user/limitations.md).
 

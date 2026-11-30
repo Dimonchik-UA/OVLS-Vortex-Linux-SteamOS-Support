@@ -29,6 +29,14 @@ def _expected():
     return {str(target) for target, _source in build_package._sources()}
 
 
+STEAM_ARTWORK = (
+    "library_grid_600x900.png",
+    "library_header_920x430.png",
+    "library_hero_3840x1240.png",
+    "shortcut_icon_original_256x256.png",
+)
+
+
 def _build_prefix(root):
     prefix = Path(root) / "compatdata"
     pfx = prefix / "pfx"
@@ -59,8 +67,23 @@ class BuildPackageTest(unittest.TestCase):
         self.out = self.root / "OVLS Installer"
         self.home = self.root / "home"
         (self.home / ".local" / "share" / "Steam" / "steamapps").mkdir(parents=True)
+
+        # The built installer runs in a subprocess with its own XDG dirs. Keep
+        # its one-time portal check away from the real Flatpak permission store.
+        stub_dir = self.root / "bin"
+        stub_dir.mkdir()
+        flatpak_stub = stub_dir / "flatpak"
+        flatpak_stub.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+        flatpak_stub.chmod(0o755)
+        # The host may have a real Steam process; report no Steam to the
+        # subprocess so its install preflight does not wait for the host.
+        pgrep_stub = stub_dir / "pgrep"
+        pgrep_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        pgrep_stub.chmod(0o755)
+
         self.env = {
             **os.environ,
+            "PATH": f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "HOME": str(self.home),
             "XDG_DATA_HOME": str(self.root / "data"),
             "XDG_CONFIG_HOME": str(self.root / "config"),
@@ -93,6 +116,30 @@ class BuildPackageTest(unittest.TestCase):
         self.assertFalse((self.out / "Development").exists())
         for name in ("install.sh", "README.md", "OVLS Installer.desktop"):
             self.assertTrue((self.out / name).is_file(), name)
+
+    def test_build_includes_steam_artwork_without_zip_service_files(self):
+        build_package.build(self.out)
+        artwork = self.out / "ovls" / "assets" / "steam-artwork"
+
+        self.assertTrue(artwork.is_dir())
+        self.assertEqual(
+            {path.name for path in artwork.iterdir() if path.is_file()},
+            set(STEAM_ARTWORK),
+        )
+        for name in STEAM_ARTWORK:
+            self.assertTrue(
+                (artwork / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
+                name,
+            )
+        self.assertFalse((artwork / "README.txt").exists())
+
+        archive_path = self.root / "OVLS-Installer.tar.gz"
+        sums_path = self.root / "SHA256SUMS"
+        build_package.write_archive(self.out, archive_path, sums_path)
+        with tarfile.open(archive_path, "r:gz") as tar:
+            members = {Path(m.name).name for m in tar.getmembers() if m.isfile()}
+        self.assertTrue(set(STEAM_ARTWORK) <= members)
+        self.assertNotIn("README.txt", members)
 
     def test_build_is_relocatable(self):
         build_package.build(self.out)

@@ -79,7 +79,7 @@ After installation completes, run:
 bash install.sh verify
 ```
 
-This checks that the OVLS copy, Vortex Extension, NXM handler, and desktop shortcuts are all correctly installed.
+This checks that the OVLS copy, Vortex Extension, NXM handler, desktop shortcuts, the Steam non-Steam shortcut and its Steam Library artwork are correctly installed. Shortcut/artwork problems are reported as `skipped` or `attention_required` and do not abort installation.
 
 ## What gets installed
 
@@ -87,10 +87,10 @@ The installed copy is placed in `$XDG_DATA_HOME/ovls` (default `~/.local/share/o
 
 OVLS also creates integration files **outside** the installed copy:
 
-- Desktop shortcuts for launching Vortex and opening OVLS Manager
-- An NXM handler so `nxm://` links open in the official Vortex
+- Desktop/application entries for OVLS Manager and for Vortex; the `ovls-vortex.desktop` entry is not a supported launch path, use the Steam non-Steam shortcut described below
+- An NXM handler so `nxm://` links can be passed to the official Vortex. Full NXM support in SteamOS Game Mode is not guaranteed; see [Known limitations](limitations.md).
 
-OVLS does **not** modify the official Vortex executable, settings, game files, mods, or your staging directory. It installs its own Extension into Vortex's plugin directory.
+OVLS does **not** modify the official Vortex executable, settings, game files, mods, or your staging directory during installation. It installs its own Extension into Vortex's plugin directory; that Extension can write `settings.mods.installPath[gameId]` only when you accept its `Move staging folder` notification.
 
 ### Shortcuts installed by OVLS
 
@@ -98,11 +98,21 @@ After installation, OVLS creates three shortcuts:
 
 | Shortcut | Location | Purpose |
 |----------|----------|---------|
-| `ovls-vortex.desktop` | Applications menu **and** desktop | Launches the official Vortex through Proton. Name: `Vortex`. Comment: `Official Vortex on Linux`. Categories: `Game;`. |
+| `ovls-vortex.desktop` | Applications menu **and** desktop | Not a supported way to launch Vortex: in testing it did not start Vortex. Use the Steam non-Steam shortcut below. Name: `Vortex`. Comment: `Official Vortex on Linux`. Categories: `Game;`. |
 | `ovls-manager.desktop` | Applications menu | Opens OVLS Manager for install/update/verify/uninstall and prefix changes. Name: `OVLS Manager`. Comment: `OVLS Manager (Official Vortex Linux Support)`. Categories: `Utility;`. |
-| `ovls-nxm.desktop` | Protocol-handler entry (not shown as a regular application) | Registers the `nxm://` protocol handler so “Download with Vortex” buttons on Nexus Mods open in the official Vortex. Name: `OVLS NXM Handler`. Categories: `Game;`. |
+| `ovls-nxm.desktop` | Protocol-handler entry (not shown as a regular application) | Registers the `nxm://` protocol handler for “Download with Vortex” buttons on Nexus Mods so the link can be passed to the official Vortex. Name: `OVLS NXM Handler`. Categories: `Game;`. In Game Mode this is verified only when Vortex is already open; see [Known limitations](limitations.md). |
 
 The OVLS Manager appears in the `Utility;` category of your application menu.
+
+### Steam non-Steam shortcut
+
+When you install or update OVLS, it also updates the existing Steam non-Steam shortcut for the Vortex prefix you selected. The shortcut is renamed to `Vortex (OVLS)` and starts `~/.local/share/ovls/bin/ovls-vortex` with the OVLS icon; its Steam appid and Proton prefix are kept, so your Proton version and prefix settings stay in place. This is the supported way to launch Vortex. Other shortcuts and other Steam users are not changed, and a backup of the modified `shortcuts.vdf` is kept with the other OVLS backups.
+
+Before the first integration, OVLS saves the original values of the four shortcut fields (`AppName`, `Exe`, `StartDir`, `icon`) and the state of the four artwork files in `$XDG_DATA_HOME/ovls/backups/steam-baseline.json`. This baseline is never overwritten by updates. A shortcut that already carries OVLS integration from an older installation is treated as legacy: no baseline is invented from its current values. On uninstall, OVLS can still use the oldest surviving timestamped backup that contains that shortcut from before OVLS changed it; the copy is used only for that uninstall and never written as a new permanent baseline.
+
+In the same Steam user profile, OVLS installs the bundled Library artwork for that shortcut's appid into `userdata/<SteamUserID>/config/grid/`: `<appid>p.png` (vertical cover), `<appid>.png` (wide header), `<appid>_hero.png` (hero) and `<appid>_icon.png` (separate icon). Only these four appid-prefixed files are written; artwork of other games and other Steam users is not touched. Existing files are backed up before replacement, and files with identical contents are left alone.
+
+Steam must be closed while these files are changed. Install / Update first shows an information dialog if Steam is running, then waits up to about five minutes for Steam to exit. If Steam closes in time, the operation continues. If Steam is still open after the timeout, the whole install/update is cancelled before any component is changed; Steam is never killed or restarted. If a pending restore of the previous Steam state fails, OVLS reports the reason, leaves the shortcut and artwork unchanged, and retries on the next install/update. `Verify` shows both the Steam shortcut and Steam artwork status.
 
 ## Updating OVLS
 
@@ -134,9 +144,10 @@ Uninstall removes only OVLS-owned files: the installed copy, shortcuts, the NXM 
 - Vortex and its prefix
 - Games, user mods, and staging folders
 - User settings
-- `backups/` in `~/.local/share/ovls`
 
-Uninstall also removes the OVLS launch and NXM logs with their rotated copies (`launch.log`, `nxm.log`, `.1`, `.2`).
+Before removing anything, Uninstall waits for Steam to close (with no time limit; Steam is never killed or restarted), then restores the four shortcut fields and the four artwork files from the baseline. Shortcut fields that were changed after OVLS are left alone and reported as conflicts; artwork whose hash differs from the OVLS version is kept as a user file. The Non-Steam shortcut itself is never created or deleted. If the baseline is missing (legacy installation), OVLS looks for the oldest surviving timestamped backup that contains the same shortcut before OVLS changed it and restores from that temporary copy; if no such copy exists, it reports that the original Steam state is unknown and cannot be restored automatically. Every element that could not be restored is listed in the uninstall result before its backup is removed.
+
+Uninstall also removes the OVLS launch and NXM logs with their rotated copies (`launch.log`, `nxm.log`, `.1`, `.2`), the update cache, recognized OVLS temporary files (tagged `ovls-update-*` and `ovls-help-*`, shortcut/artwork atomic leftovers and diagnostic probes), `mimeapps.list.ovls-backup-*` copies, recognized registry backups, the Steam baseline and pending files, and recognized timestamped backup directories under the default `backups/` root. It removes the OVLS entry from both `mimeapps.list` files even when another application is the default NXM handler, preserving other handlers. Unknown files in `backups/`, unrelated temporary files such as `.ovls-stage-*` or `.libraryfolders-*.tmp`, and a custom `--backup-root` outside the default directory are not removed by Uninstall. If `$XDG_DATA_HOME/ovls`, `$XDG_STATE_HOME/ovls` and `backups/` are empty afterwards, those directories are removed too; if they contain files not owned by OVLS, they are kept. No manual cleanup is needed for the components listed above.
 
 ## Directory layout
 
@@ -150,10 +161,13 @@ $XDG_DATA_HOME/ovls/
   MANIFEST.sha256
   ovls/*.py
   ovls/assets/ovls.png
+  ovls/assets/steam-artwork/*.png
   ovls/extension/{index.js,info.json}
 ```
 
 `VERSION` and `MANIFEST.sha256` are generated during installation; every other path in this block comes from package staging.
+
+`steam-artwork/` ships the Steam Library artwork set (grid, header, hero and the shortcut icon) with the managed copy. During install/update OVLS copies these PNGs into the `config/grid/` directory of the Steam user that owns the selected Vortex shortcut, using that shortcut's appid as the filename prefix.
 
 ### Additional files under the OVLS data directory
 
@@ -163,7 +177,9 @@ These files live inside `$XDG_DATA_HOME/ovls`, but are created by separate mecha
 - `$XDG_DATA_HOME/ovls/bin/ovls-manager` — wrapper that opens OVLS Manager.
 - `$XDG_DATA_HOME/ovls/ovls/ovls.log` — OVLS log written next to the installed `ovls.py` (the path shown is the one used by the release package).
 - `$XDG_DATA_HOME/ovls/ovls-nxm` — wrapper that passes an `nxm://` URI to Vortex.
-- `$XDG_DATA_HOME/ovls/nxm-previous-default` — saved previous `nxm://` handler; restoration on uninstall is possible only when the conditions described in the NXM section (`docs/user/nxm.md`) are met.
+- `$XDG_DATA_HOME/ovls/nxm-previous-default` — saved previous `nxm://` handler for each `mimeapps.list`; restoration on uninstall is possible only when the conditions described in the NXM section (`nxm.md`) are met.
+- `$XDG_DATA_HOME/ovls/backups/steam-baseline.json` — original shortcut fields and artwork state, created once before the first Steam integration.
+- `$XDG_DATA_HOME/ovls/backups/steam-pending.json` — reason and element list when a restore could not be completed.
 
 ### Integration files outside the OVLS data directory
 
@@ -172,7 +188,7 @@ These files live inside `$XDG_DATA_HOME/ovls`, but are created by separate mecha
 - `$XDG_DATA_HOME/applications/ovls-nxm.desktop` (hidden NXM protocol-handler entry)
 - `$XDG_DATA_HOME/icons/hicolor/256x256/apps/ovls.png` (OVLS icon)
 - `$XDG_CONFIG_HOME/ovls/config.json` (selected Proton prefix; default `~/.config/ovls/config.json`)
-- `$XDG_CONFIG_HOME/mimeapps.list` (NXM handler registration)
+- `$XDG_CONFIG_HOME/mimeapps.list` and `$XDG_DATA_HOME/applications/mimeapps.list` (NXM handler registration)
 - `$XDG_STATE_HOME/ovls/launch.log` (default `~/.local/state/ovls/launch.log`) and `$XDG_DATA_HOME/ovls/nxm.log`
 - `<prefix>/pfx/drive_c/users/<profile>/AppData/Roaming/Vortex/plugins/ovls-json-ipc-v2/{info.json,index.js,host.json}` (Extension inside the selected Proton prefix; `host.json` is generated on install)
 
@@ -185,8 +201,9 @@ $XDG_DATA_HOME/ovls/backups/<timestamp>/
   app/         (when the installed copy receives changed files)
   extension/   (only when Extension files are backed up)
   registry/    (only when the Vortex registry is repaired)
+  steam/       (when an existing Steam shortcut or artwork file is replaced)
 ```
 
 These subdirectories are conditional: none is guaranteed after every installation, and more than one can exist in the same snapshot.
 
-The `backups/` directory is kept when OVLS is uninstalled, so you can recover previous versions if needed. It keeps the three most recent snapshots; older ones are removed automatically once `copy_tree()` has completed successfully, not necessarily after the whole install or update finishes. The separate CLI command `ovls.py install --backup` uses the same retention limit. `install.sh` does not accept that flag: `package install`/`update` creates a snapshot only when the installed copy actually receives changed files; `dry_run`, `unchanged`, and self-refresh from the installed copy do not create one.
+All timestamp-named snapshot directories under the selected backup root are counted and only the three newest are kept; pruning runs after `copy_tree()` completes successfully, not necessarily after the whole install or update finishes. The install/update path uses the default `backups/` root; the separate CLI command `ovls.py install --backup` prunes the root given by `--backup-root` with the same retention limit. A timestamp directory may hold `app/`, `extension/`, `registry/` and `steam/` backups; those subdirectories do not affect counting. `install.sh` does not accept that flag: `package install`/`update` creates an `app/` snapshot not only when files change, but also when files are stale (removed from the manifest), the old `MANIFEST.sha256` is absent, `VERSION` is a symlink, or the installed version does not match the staged one. `dry_run` and `unchanged` create no `app/` snapshot and do not trigger the prune; an `unchanged` copy can still get a timestamp directory with `extension/`, `registry/` or `steam/` backups from prefix integration. A self-refresh from the installed copy skips `copy_tree()` entirely, so it neither creates an `app/` snapshot nor prunes old ones, but it can add prefix-integration backups under a new timestamp. Uninstall removes recognized OVLS backup entries and then the `backups/` directory only if it is empty; unknown files are kept.

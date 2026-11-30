@@ -2,6 +2,30 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 0.6.0
+
+**Status:** released 2026-11-30.
+
+### Added
+
+- The installer now ships the Steam Library artwork set (grid, header, hero and the shortcut icon) as PNG assets under `ovls/assets/steam-artwork/` in the installed copy. Install and update place these files into the Steam user's `config/grid/` under the selected shortcut's appid; other games and Steam users are not touched.
+- Install and update now integrate OVLS into the existing Steam non-Steam shortcut for the selected Vortex prefix. The shortcut keeps its appid and Proton prefix, gets the name `Vortex (OVLS)`, the OVLS launcher and icon, and `StartDir` pointing at the installed OVLS copy.
+- Steam shortcut and Steam artwork status lines in `Verify` and in the install summary. `skipped` means no matching shortcut; `attention_required` means the shortcut or artwork could not be integrated.
+- `Verify` now shows the Proton compatibility tool selected for the chosen prefix in the graphical installer and Manager; the command-line `bash install.sh verify` still prints JSON without a `Proton:` line.
+- An immutable Steam baseline (`~/.local/share/ovls/backups/steam-baseline.json`) with the original four shortcut fields and four artwork files, and a separate pending-restore file (`steam-pending.json`) with the reason and elements when a restore could not be completed.
+- Uninstall restores only OVLS's own Steam shortcut fields and artwork, reports every unrestored element and reason, and removes recognized OVLS-owned backups, logs, cache, temporary files and other artifacts; unknown backup/temp files and a custom `--backup-root` outside the default directory are kept.
+
+### Changed
+
+- The chosen shortcut appid is stored in `config.json`, so repeated updates keep finding the same shortcut after its executable path has changed.
+- Install / Update waits up to five minutes for Steam to close. If it is still open at the timeout, the whole operation is cancelled before any component changes; Steam is never killed or restarted. If a previous restore is pending, OVLS retries it first, leaves shortcut and artwork untouched when the retry fails, and continues with the other components.
+- Uninstall waits for Steam to close with no time limit and never kills or restarts it. Fields changed after OVLS and artwork whose hash differs from the installed OVLS version are kept as user data. A legacy shortcut without a baseline is restored from the oldest suitable surviving timestamped backup, used only for that uninstall; if none exists, it is reported as unknown and is not restored from current values. No new permanent baseline is created, and the Non-Steam shortcut itself is never created or deleted. Vortex, its prefix, mods, staging and `settings.mods.installPath` are not touched.
+- Install / Update now shows an information dialog when Steam is running before the wait begins; the five-minute timeout and cancellation behaviour are unchanged.
+- Uninstall removes the OVLS entry from both `mimeapps.list` files even when another application is the default NXM handler; other handlers are preserved.
+- Uninstall removes the OVLS data and state directories when they are empty after cleanup; directories containing other files are kept.
+- Steam shortcut changes preserve all other VDF fields and other Steam users and keep a timestamped backup.
+- User documentation now describes SteamOS Game Mode as partially verified for NXM: links reach Vortex, mods download and text input works with Vortex already open; closed-Vortex delivery and window visibility are not guaranteed. See [Known limitations](docs/user/limitations.md).
+
 ## 0.5.0
 
 **Status:** released 2026-11-28 as `v0.5.0`.
@@ -33,7 +57,7 @@ Removes the experimental JSON IPC channel and stops uncontrolled log/backup grow
 
 - Launch and NXM logs are now rotated while Vortex runs. Previously rotation was declared but never happened, so the files could grow without limit. Each log keeps at most two rotated copies (1 MB each).
 - The `/tmp` fallback for launch and NXM logs is removed. If the log directory cannot be written, Vortex starts without a log and a message is printed.
-- Uninstall removes `ovls.log.1`, `ovls.log.2`, `launch.log*` and `nxm.log*` in addition to `ovls.log`.
+- Uninstall removes `ovls.log.1`, `ovls.log.2`, `launch.log`, `launch.log.1`, `launch.log.2`, `nxm.log`, `nxm.log.1` and `nxm.log.2` in addition to `ovls.log`; stale `.3` copies and other suffixes are kept.
 - `mimeapps.list.ovls-backup-*` is written only when the file changes, and older copies are removed after a successful update. Identical copies are no longer created.
 - The standalone `system.reg.ovls-backup` in the prefix is a single file that is overwritten on each repair, instead of a new file per run.
 - `install --backup` uses the same timestamp format as snapshots, so its directories are removed by the retention limit.

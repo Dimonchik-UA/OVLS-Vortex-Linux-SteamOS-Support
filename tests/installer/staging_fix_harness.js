@@ -1,7 +1,7 @@
 'use strict';
 
 // Test harness for the OVLS Extension staging fix. Runs with plain node:
-//   node Tests/Installer/staging_fix_harness.js
+//   node tests/installer/staging_fix_harness.js
 // It never touches a real Vortex installation.
 
 const assert = require('assert');

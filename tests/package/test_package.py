@@ -5,6 +5,7 @@ this directory. No real prefix, desktop entry or installed copy is touched.
 """
 
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -12,12 +13,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 sys.path.insert(0, str(PROJECT / "src" / "linux-support"))
 
+import core  # noqa: E402
 import desktop  # noqa: E402
 import extension_installer  # noqa: E402
 import installer  # noqa: E402
@@ -117,9 +120,15 @@ class PackageTest(unittest.TestCase):
             return True
 
         for target, name, replacement in (
+            (package.steam_shortcuts, "_steam_running", lambda: False),
             (desktop, "current_default", current_default),
             (desktop, "_set_default", set_default),
             (desktop, "_update_desktop_database", lambda directory: None),
+            (
+                desktop,
+                "repair_portal_nxm_choice",
+                lambda *_a, **_k: {"status": "skipped", "marker": None},
+            ),
         ):
             patcher = mock.patch.object(target, name, replacement)
             patcher.start()
@@ -164,7 +173,7 @@ class PackageTest(unittest.TestCase):
         self.assertTrue((self.app / "README.md").is_file(), "user guide must be installed")
         self.assertIn("README.md", (self.app / "MANIFEST.sha256").read_text(encoding="utf-8"))
         self.assertEqual(
-            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.5.0"
+            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.6.0"
         )
         self.assertTrue((self.app / "install.sh").is_file())
         self.assertTrue((self.app / "src" / "linux-support" / "ovls.py").is_file())
@@ -229,6 +238,122 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(
             (self.app / "MANIFEST.sha256").read_text(encoding="utf-8"), manifest
         )
+
+    def test_install_saves_steam_shortcut_appid(self):
+        integration = {
+            "status": "ok",
+            "reason": None,
+            "appid": -1994544712,
+            "path": "/tmp/shortcuts.vdf",
+            "backup": None,
+            "changed": True,
+        }
+        with mock.patch.object(
+            package.steam_shortcuts, "integrate", return_value=integration
+        ) as integrate:
+            result = self._install()
+
+        integrate.assert_called_once()
+        self.assertEqual(result["steam_shortcut"], integration)
+        saved = json.loads(
+            (self.config / "ovls" / "config.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(saved["steam_shortcut_appid"], -1994544712)
+
+    def test_steam_shortcut_failure_does_not_abort_install(self):
+        with mock.patch.object(
+            package.steam_shortcuts,
+            "integrate",
+            side_effect=OSError("Steam configuration is unavailable"),
+        ):
+            result = self._install()
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["steam_shortcut"]["status"], "attention_required")
+        saved = json.loads(
+            (self.config / "ovls" / "config.json").read_text(encoding="utf-8")
+        )
+        self.assertNotIn("steam_shortcut_appid", saved)
+
+    def test_verify_reports_steam_shortcut_status(self):
+        self._install()
+        state = {
+            "status": "attention_required",
+            "reason": "not_integrated",
+            "appid": None,
+            "path": None,
+        }
+        with mock.patch.object(package.steam_shortcuts, "status", return_value=state):
+            verified = package.verify(prefix=str(self.prefix))
+        self.assertEqual(verified["steam_shortcut"], state)
+        self.assertEqual(verified["status"], "attention_required")
+
+    def test_verify_tolerates_skipped_steam_shortcut_without_a_target(self):
+        self._install()
+        state = {
+            "status": "skipped",
+            "reason": "shortcut_not_found",
+            "appid": None,
+            "path": None,
+        }
+        with mock.patch.object(package.steam_shortcuts, "status", return_value=state):
+            verified = package.verify(prefix=str(self.prefix))
+        self.assertEqual(verified["status"], "ok")
+        self.assertEqual(verified["steam_shortcut"], state)
+
+    def test_dry_run_does_not_fail_on_steam_shortcut_error(self):
+        with mock.patch.object(
+            package.steam_shortcuts,
+            "integrate",
+            side_effect=OSError("Steam configuration is unavailable"),
+        ):
+            result = self._install(dry_run=True)
+
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["steam_shortcut"]["status"], "attention_required")
+        self.assertIn("Steam configuration", result["steam_shortcut"]["reason"])
+
+    def test_dry_run_passes_preview_flags_to_steam_shortcut(self):
+        integration = {
+            "status": "would_update",
+            "reason": None,
+            "appid": -1994544712,
+            "path": "/tmp/shortcuts.vdf",
+            "backup": None,
+            "changed": True,
+        }
+        with mock.patch.object(
+            package.steam_shortcuts, "integrate", return_value=integration
+        ) as integrate:
+            result = self._install(dry_run=True)
+
+        integrate.assert_called_once()
+        self.assertIs(integrate.call_args.kwargs["dry_run"], True)
+        self.assertIs(integrate.call_args.kwargs["wait"], False)
+        self.assertEqual(result["steam_shortcut"], integration)
+
+    def test_update_integrates_steam_shortcut(self):
+        self._install()
+        integration = {
+            "status": "ok",
+            "reason": None,
+            "appid": -123456789,
+            "path": "/tmp/shortcuts.vdf",
+            "backup": None,
+            "changed": True,
+        }
+        with mock.patch.object(
+            package.steam_shortcuts, "integrate", return_value=integration
+        ) as integrate:
+            result = self._install(update=True)
+
+        integrate.assert_called_once()
+        self.assertEqual(result["steam_shortcut"], integration)
+        saved = json.loads(
+            (self.config / "ovls" / "config.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(saved["steam_shortcut_appid"], -123456789)
 
     def test_update_refreshes_shortcuts(self):
         self._install()
@@ -361,7 +486,7 @@ class PackageTest(unittest.TestCase):
         self.assertFalse((self.app / "MANIFEST.sha256").exists())
         self.assertFalse((self.app / "src").exists())
 
-    def test_uninstall_keeps_user_files_and_backups(self):
+    def test_uninstall_keeps_user_files_and_removes_own_backups(self):
         self._install()
         notes = self.app / "notes.txt"
         notes.write_text("user file\n", encoding="utf-8")
@@ -380,8 +505,27 @@ class PackageTest(unittest.TestCase):
         self.assertFalse((self.desktop_dir / "ovls-vortex.desktop").exists())
         self.assertFalse((self.app / "bin" / "ovls-vortex").exists())
         self.assertTrue(notes.is_file())
-        self.assertTrue(backups.is_dir())
+        self.assertFalse(backups.exists())
         self.assertFalse((self.config / "ovls" / "config.json").exists())
+
+    def test_uninstall_removes_empty_data_and_state_dirs(self):
+        self._install()
+        self.assertTrue(self.app.is_dir())
+        state_dir = self.state / "ovls"
+        launch_log = state_dir / "launch.log"
+        launch_log.parent.mkdir(parents=True, exist_ok=True)
+        launch_log.write_text("log", encoding="utf-8")
+        nxm_log = self.app / "nxm.log"
+        nxm_log.write_text("log", encoding="utf-8")
+
+        with mock.patch.object(package.desktop, "remove_mimeapps_backups"):
+            result = package.uninstall(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["empty_dirs_removed"], {"data": True, "state": True})
+        self.assertFalse(self.app.exists())
+        self.assertFalse(state_dir.exists())
+        self.assertFalse(nxm_log.exists())
 
     def test_uninstall_without_prefix_keeps_copy(self):
         self._install()
@@ -464,6 +608,38 @@ class PackageTest(unittest.TestCase):
         self.assertFalse((self.app / "src").exists())
         self.assertFalse((self.config / "ovls" / "config.json").exists())
 
+    def _import_ovls(self):
+        with mock.patch.object(core, "setup_logging", return_value=mock.Mock()):
+            import ovls  # noqa: E402
+        return ovls
+
+    def test_uninstall_cli_uses_full_package_uninstall(self):
+        ovls = self._import_ovls()
+        full_result = {"status": "ok", "unrestored": []}
+        argv = ["ovls.py", "uninstall", "--prefix", str(self.prefix)]
+
+        with mock.patch.object(ovls.package, "uninstall", return_value=full_result) as full, \
+             mock.patch.object(ovls.installer, "uninstall") as partial, \
+             mock.patch.object(sys, "argv", argv), \
+             mock.patch("sys.stdout", io.StringIO()), \
+             mock.patch("sys.stderr", io.StringIO()):
+            code = ovls.main()
+
+        self.assertEqual(code, 0)
+        full.assert_called_once_with(prefix=str(self.prefix))
+        partial.assert_not_called()
+
+    def test_uninstall_cli_rejects_partial_flags(self):
+        ovls = self._import_ovls()
+        for flag, extra in (("--no-desktop", []), ("--desktop-dir", [str(self.apps_dir)])):
+            with self.subTest(flag=flag):
+                argv = ["ovls.py", "uninstall", "--prefix", str(self.prefix), flag] + extra
+                with mock.patch.object(sys, "argv", argv), \
+                     mock.patch("sys.stderr", io.StringIO()):
+                    with self.assertRaises(SystemExit) as context:
+                        ovls.main()
+                self.assertEqual(context.exception.code, 2)
+
     def test_manifest_cannot_delete_outside_the_copy(self):
         self._install()
         outside = self.root / "outside"
@@ -527,9 +703,9 @@ class PackageTest(unittest.TestCase):
         self._install()
         core_file = self.package / "src" / "linux-support" / "core.py"
         original = core_file.read_text(encoding="utf-8")
-        self.assertIn('VERSION = "0.5.0"', original)
+        self.assertIn('VERSION = "0.6.0"', original)
         core_file.write_text(
-            original.replace('VERSION = "0.5.0"', 'VERSION = "0.3.1"'),
+            original.replace('VERSION = "0.6.0"', 'VERSION = "0.3.1"'),
             encoding="utf-8",
         )
 
@@ -556,7 +732,7 @@ class PackageTest(unittest.TestCase):
                 self._install(update=True)
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
-        self.assertEqual(updater.current_local_version(), "0.5.0")
+        self.assertEqual(updater.current_local_version(), "0.6.0")
 
     def test_install_fails_when_post_install_verification_fails(self):
         self._install()
@@ -564,7 +740,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.5.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.6.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -607,7 +783,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "updated")
         self.assertEqual(result["copy"]["changed"], [])
         self.assertEqual(result["copy"]["stale"], [])
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.5.0")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.6.0")
         self.assertTrue((self.app / "MANIFEST.sha256").is_file())
 
     def test_repeated_update_of_same_version_is_still_idempotent(self):
@@ -625,7 +801,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.5.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.6.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -636,7 +812,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
         self.assertIn(
-            'VERSION = "0.5.0"',
+            'VERSION = "0.6.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -646,7 +822,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.5.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.6.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -657,7 +833,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertFalse((self.app / "VERSION").exists())
         self.assertIn(
-            'VERSION = "0.5.0"',
+            'VERSION = "0.6.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -667,7 +843,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.5.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.6.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -687,8 +863,8 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual(state["status"], "ok")
         self.assertEqual(state["version_status"], "ok")
-        self.assertEqual(state["version"], "0.5.0")
-        self.assertEqual(state["expected_version"], "0.5.0")
+        self.assertEqual(state["version"], "0.6.0")
+        self.assertEqual(state["expected_version"], "0.6.0")
 
     def test_manifest_status_rejects_outdated_version(self):
         self._install()
@@ -739,7 +915,7 @@ class PackageTest(unittest.TestCase):
             )
 
         self.assertEqual(result["copy"]["status"], "unchanged")
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "0.5.0\n")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "0.6.0\n")
         self.assertEqual(package.manifest_status()["status"], "ok")
 
     def test_self_refresh_dry_run_with_stale_version_writes_nothing(self):
@@ -762,7 +938,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "would_update")
         self.assertEqual(
             result["copy"]["version_repair"],
-            {"current": "0.0.1", "expected": "0.5.0"},
+            {"current": "0.0.1", "expected": "0.6.0"},
         )
 
     def test_failed_chmod_removes_already_copied_file(self):
@@ -791,7 +967,7 @@ class PackageTest(unittest.TestCase):
     def test_manifest_status_rejects_version_symlink_and_update_replaces_it(self):
         self._install()
         target = self.app / "version-target"
-        target.write_text("0.5.0\n", encoding="utf-8")
+        target.write_text("0.6.0\n", encoding="utf-8")
         version = self.app / "VERSION"
         version.unlink()
         version.symlink_to(target)
@@ -803,7 +979,7 @@ class PackageTest(unittest.TestCase):
         self._install(update=True)
 
         self.assertFalse(version.is_symlink())
-        self.assertEqual(version.read_text(encoding="utf-8"), "0.5.0\n")
+        self.assertEqual(version.read_text(encoding="utf-8"), "0.6.0\n")
 
     def test_manifest_status_rejects_conflicting_core_versions(self):
         self._install()
@@ -838,6 +1014,122 @@ class PackageTest(unittest.TestCase):
             state = package.manifest_status()
         self.assertEqual(state["status"], "attention_required")
         self.assertTrue(state["modified"])
+
+    def test_install_is_cancelled_before_any_change_when_steam_stays_open(self):
+        with mock.patch.object(
+            package.steam_shortcuts, "wait_until_closed", return_value=False
+        ):
+            result = self._install()
+
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["reason"], "steam_running")
+        self.assertFalse((self.app / "MANIFEST.sha256").exists())
+        self.assertFalse((self.app / "src").exists())
+        self.assertFalse((self.config / "ovls" / "config.json").exists())
+        self.assertFalse((self.apps_dir / "ovls-vortex.desktop").exists())
+
+    def test_uninstall_restores_steam_and_cleans_all_own_artifacts(self):
+        self._install()
+        cache = updater.cache_path()
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text("{}", encoding="utf-8")
+        temp_root = Path(tempfile.gettempdir())
+        update_dir = temp_root / "ovls-update-12345-abcd1234"
+        update_dir.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, update_dir, ignore_errors=True)
+        help_file = temp_root / "ovls-help-abc12345.txt"
+        help_file.write_text("help", encoding="utf-8")
+        self.addCleanup(help_file.unlink, missing_ok=True)
+        mime_config = self.config / "mimeapps.list.ovls-backup-2026-01-01T00-00-00Z"
+        mime_config.write_text("", encoding="utf-8")
+        mime_data = self.apps_dir / "mimeapps.list.ovls-backup-2026-01-01T00-00-00Z"
+        mime_data.write_text("", encoding="utf-8")
+        registry_backup = self.prefix / "pfx" / "system.reg.ovls-backup"
+        registry_backup.write_text("backup", encoding="utf-8")
+        baseline = package.steam_shortcuts.baseline_path()
+        baseline.parent.mkdir(parents=True, exist_ok=True)
+        baseline.write_text("{}", encoding="utf-8")
+        pending = package.steam_shortcuts.pending_path()
+        pending.write_text("{}", encoding="utf-8")
+        staging = (
+            self.prefix
+            / "pfx/drive_c/users/steamuser/AppData/Roaming/Vortex/mods/game"
+            / "__vortex_staging_folder"
+        )
+        staging.mkdir(parents=True)
+        settings = staging.parent.parent / "state.v2" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings_text = '{"settings":{"mods":{"installPath":{"game":"C:/x"}}}}'
+        settings.write_text(settings_text, encoding="utf-8")
+        notes = self.app / "notes.txt"
+        notes.write_text("keep", encoding="utf-8")
+        foreign = self.root / "foreign.txt"
+        foreign.write_text("keep", encoding="utf-8")
+        probe_dir = self.data / ".ovls_case_test"
+        probe_dir.mkdir()
+        probe_src = self.config / ".ovls_hardlink_src"
+        probe_dst = self.config / ".ovls_hardlink_dst"
+        probe_src.write_bytes(b"test")
+        probe_dst.write_bytes(b"test")
+        foreign_probe = self.state / ".ovls_hardlink_src"
+        foreign_probe.write_bytes(b"not-ovls")
+        steam_config = self.steam_root / "userdata" / "111" / "config"
+        steam_config.mkdir(parents=True)
+        (steam_config / "shortcuts.vdf").write_bytes(b"\x08shortcuts\x00\x08")
+        steam_temp = steam_config / ".ovls-shortcuts-abc12345"
+        steam_temp.write_bytes(b"temp")
+        grid_temp = steam_config / "grid" / ".ovls-artwork-abc12345"
+        grid_temp.parent.mkdir()
+        grid_temp.write_bytes(b"temp")
+        system_reg = (self.prefix / "pfx" / "system.reg").read_bytes()
+
+        restore_result = {
+            "status": "ok",
+            "baseline": None,
+            "restored": ["shortcut:AppName"],
+            "unrestored": [],
+        }
+        with mock.patch.object(
+            package.steam_shortcuts, "restore", return_value=restore_result
+        ) as restore:
+            result = package.uninstall(prefix=str(self.prefix))
+
+        restore.assert_called_once()
+        self.assertIsNone(restore.call_args.kwargs.get("timeout"))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["steam_restore"], restore_result)
+        for path in (
+            cache,
+            update_dir,
+            help_file,
+            mime_config,
+            mime_data,
+            registry_backup,
+            baseline,
+            pending,
+            probe_dir,
+            probe_src,
+            probe_dst,
+            steam_temp,
+            grid_temp,
+            self.app / "backups",
+            self.app / "MANIFEST.sha256",
+            self.app / "ovls-nxm",
+            self.config / "ovls" / "config.json",
+        ):
+            self.assertFalse(path.exists(), str(path))
+        self.assertTrue(foreign_probe.is_file())
+        self.assertEqual(foreign_probe.read_bytes(), b"not-ovls")
+        self.assertTrue(notes.is_file())
+        self.assertTrue(foreign.is_file())
+        self.assertTrue(staging.is_dir())
+        self.assertEqual(settings.read_text(encoding="utf-8"), settings_text)
+        self.assertEqual((self.prefix / "pfx" / "system.reg").read_bytes(), system_reg)
+
+        repeated = package.uninstall(prefix=str(self.prefix))
+        self.assertEqual(repeated["status"], "blocked")
+        self.assertEqual(repeated["reason"], "ovls_not_installed")
+        self.assertTrue(notes.is_file())
 
 
 class SafeTargetTest(unittest.TestCase):
