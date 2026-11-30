@@ -2,6 +2,18 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 0.6.1
+
+**Status:** released 2026-11-30 as `v0.6.1`.
+
+### Added
+
+- Added OVLS Manager icon.
+
+### Changed
+
+- Updated Vortex launcher icon.
+
 ## 0.6.0
 
 **Status:** released 2026-11-30.

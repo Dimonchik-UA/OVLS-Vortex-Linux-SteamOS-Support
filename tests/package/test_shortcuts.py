@@ -35,6 +35,10 @@ class ShortcutsTest(unittest.TestCase):
         self.icon = self.app / "src" / "linux-support" / "assets" / "ovls.png"
         self.icon.parent.mkdir(parents=True)
         self.icon.write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.manager_icon = (
+            self.app / "src" / "linux-support" / "assets" / "ovls-manager.png"
+        )
+        self.manager_icon.write_bytes(b"\x89PNG\r\n\x1a\nmanager")
 
         self.env = mock.patch.dict(
             os.environ,
@@ -65,6 +69,10 @@ class ShortcutsTest(unittest.TestCase):
         target = shortcuts._icon_target()
         return target, target.with_suffix(target.suffix + ".ovls-owned")
 
+    def _manager_icon_paths(self):
+        target = shortcuts._icon_target(shortcuts.MANAGER_ICON_NAME)
+        return target, target.with_suffix(target.suffix + ".ovls-owned")
+
     def test_install_creates_shortcuts_that_use_the_installed_copy(self):
         result = shortcuts.install()
 
@@ -88,6 +96,32 @@ class ShortcutsTest(unittest.TestCase):
         self.assertIn("X-OVLS-Managed=true", entry)
         manager = (self.apps / "ovls-manager.desktop").read_text(encoding="utf-8")
         self.assertIn("Name=OVLS Manager", manager)
+
+    def test_manager_icon_is_installed_and_used_by_manager_entry(self):
+        result = shortcuts.install()
+
+        self.assertEqual(result["status"], "ok", result)
+        self.assertEqual(result["manager_icon"]["status"], "installed")
+        target, marker = self._manager_icon_paths()
+        self.assertEqual(target.read_bytes(), self.manager_icon.read_bytes())
+        self.assertTrue(marker.is_file())
+
+        manager = (self.apps / "ovls-manager.desktop").read_text(encoding="utf-8")
+        self.assertIn("Icon=ovls-manager", manager)
+        vortex = (self.apps / "ovls-vortex.desktop").read_text(encoding="utf-8")
+        self.assertIn("Icon=ovls\n", vortex)
+        self.assertNotIn("Icon=ovls-manager", vortex)
+        self.assertEqual(shortcuts.status()["files"]["icon_manager"]["status"], "ok")
+
+    def test_remove_deletes_manager_icon_together_with_shortcuts(self):
+        shortcuts.install()
+        target, marker = self._manager_icon_paths()
+
+        result = shortcuts.remove()
+
+        self.assertEqual(result["manager_icon"]["status"], "ok")
+        self.assertFalse(target.exists())
+        self.assertFalse(marker.exists())
 
     def test_install_is_idempotent(self):
         shortcuts.install()

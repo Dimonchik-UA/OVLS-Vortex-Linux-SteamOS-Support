@@ -36,8 +36,9 @@ VORTEX_WRAPPER = "ovls-vortex"
 MANAGER_WRAPPER = "ovls-manager"
 
 ICON_OVLS = "ovls"
-ICON_MANAGER = "applications-system"
+ICON_MANAGER = "ovls-manager"
 ICON_NAME = "ovls.png"
+MANAGER_ICON_NAME = "ovls-manager.png"
 ICON_DIRNAME = "assets"
 ICON_TARGET_DIR = Path("icons") / "hicolor" / "256x256" / "apps"
 
@@ -71,15 +72,8 @@ def ovls_py():
     return installed / SUPPORT_TREE / "ovls.py"
 
 
-def _icon_source():
-    """The bundled Vortex icon inside the installed copy.
-
-    The standalone package keeps it in ``ovls/assets/vortex.png``; a checkout
-    install keeps it in ``src/linux-support/assets/vortex.png``.  The
-    manifest decides when it exists; before the first install (no manifest yet)
-    both layouts are tried, because ``layout.py`` is the only thing that knows
-    which one is running.
-    """
+def _icon_source(name=ICON_NAME):
+    """Find a bundled icon inside the installed copy by its file name."""
     installed = app_dir()
     try:
         manifest = (installed / "MANIFEST.sha256").read_text(encoding="utf-8")
@@ -89,23 +83,24 @@ def _icon_source():
         parts = line.split(None, 1)
         if len(parts) == 2:
             relative = parts[1].strip()
-            if relative.endswith("/" + ICON_DIRNAME + "/" + ICON_NAME) or relative == ICON_DIRNAME + "/" + ICON_NAME:
+            if relative.endswith("/" + ICON_DIRNAME + "/" + name) or relative == ICON_DIRNAME + "/" + name:
                 return installed / relative
     for candidate in (
-        installed / SUPPORT_TREE / ICON_DIRNAME / ICON_NAME,
-        installed / "ovls" / ICON_DIRNAME / ICON_NAME,
+        installed / SUPPORT_TREE / ICON_DIRNAME / name,
+        installed / "ovls" / ICON_DIRNAME / name,
     ):
         if candidate.is_file():
             return candidate
-    return installed / SUPPORT_TREE / ICON_DIRNAME / ICON_NAME
+    return installed / SUPPORT_TREE / ICON_DIRNAME / name
 
 
-def _icon_target():
-    return desktop.data_home() / ICON_TARGET_DIR / ICON_NAME
+def _icon_target(name=ICON_NAME):
+    return desktop.data_home() / ICON_TARGET_DIR / name
 
 
-def _icon_marker_path():
-    return _icon_target().with_suffix(_icon_target().suffix + ".ovls-owned")
+def _icon_marker_path(name=ICON_NAME):
+    target = _icon_target(name)
+    return target.with_suffix(target.suffix + ".ovls-owned")
 
 
 def _icon_owned(marker):
@@ -113,16 +108,11 @@ def _icon_owned(marker):
     return marker.is_file() and not marker.is_symlink() and _has_marker(marker, MARKER)
 
 
-def install_icon(dry_run=False):
-    """Install the Vortex icon into the user's hicolor theme.
-
-    A foreign ``ovls.png`` (placed there by another program or by hand) is
-    never overwritten: the companion ``.ovls-owned`` marker decides.  Removal
-    deletes both the icon and the marker, so the foreign file survives.
-    """
-    source = _icon_source()
-    target = _icon_target()
-    marker = _icon_marker_path()
+def _install_icon(name, dry_run=False):
+    """Install one bundled icon; a foreign file is never overwritten."""
+    source = _icon_source(name)
+    target = _icon_target(name)
+    marker = _icon_marker_path(name)
     if not source.is_file():
         return {"status": "absent", "source": str(source)}
     if target.is_symlink() or (target.exists() and not _icon_owned(marker)):
@@ -137,10 +127,20 @@ def install_icon(dry_run=False):
     return {"status": "installed", "path": str(target)}
 
 
-def remove_icon():
-    """Remove the OVLS-owned icon and its marker; foreign icons stay."""
-    target = _icon_target()
-    marker = _icon_marker_path()
+def install_icon(dry_run=False):
+    """Install the Vortex icon into the user's hicolor theme."""
+    return _install_icon(ICON_NAME, dry_run)
+
+
+def install_manager_icon(dry_run=False):
+    """Install the separate OVLS Manager icon into the hicolor theme."""
+    return _install_icon(MANAGER_ICON_NAME, dry_run)
+
+
+def _remove_icon(name):
+    """Remove one OVLS-owned icon and its marker; foreign icons stay."""
+    target = _icon_target(name)
+    marker = _icon_marker_path(name)
     owned = _icon_owned(marker)
     removed, skipped = [], []
     for path in (marker, target):
@@ -160,10 +160,20 @@ def remove_icon():
     return {"status": "ok", "removed": removed, "skipped": skipped}
 
 
-def icon_status():
-    target = _icon_target()
-    marker = _icon_marker_path()
-    source = _icon_source()
+def remove_icon():
+    """Remove the OVLS-owned Vortex icon and its marker."""
+    return _remove_icon(ICON_NAME)
+
+
+def remove_manager_icon():
+    """Remove the OVLS-owned Manager icon and its marker."""
+    return _remove_icon(MANAGER_ICON_NAME)
+
+
+def _icon_status(name):
+    target = _icon_target(name)
+    marker = _icon_marker_path(name)
+    source = _icon_source(name)
     if not source.is_file():
         state = "source_missing"
     elif not target.is_file():
@@ -173,6 +183,14 @@ def icon_status():
     else:
         state = "ok"
     return {"status": state, "path": str(target), "source": str(source)}
+
+
+def icon_status():
+    return _icon_status(ICON_NAME)
+
+
+def manager_icon_status():
+    return _icon_status(MANAGER_ICON_NAME)
 
 
 def applications_dir(explicit=None):
@@ -339,13 +357,18 @@ def install(dry_run=False, applications=None, desktop_path=None):
 
     code_present = ovls_py().is_file()
     icon = install_icon(dry_run=dry_run)
-    icon_status_ok = icon.get("status") in ("installed", "unchanged", "absent")
-    status = "ok" if not skipped and (dry_run or code_present) and icon_status_ok else "attention_required"
+    manager_icon = install_manager_icon(dry_run=dry_run)
+    icons_ok = all(
+        item.get("status") in ("installed", "unchanged", "absent")
+        for item in (icon, manager_icon)
+    )
+    status = "ok" if not skipped and (dry_run or code_present) and icons_ok else "attention_required"
     return {
         "status": status,
         "dry_run": dry_run,
         "installed_code": str(ovls_py()),
         "icon": icon,
+        "manager_icon": manager_icon,
         "written": written,
         "would_write": would_write,
         "skipped": skipped,
@@ -372,11 +395,13 @@ def remove(applications=None, desktop_path=None):
     except OSError:
         pass
     icon = remove_icon()
+    manager_icon = remove_manager_icon()
     return {
         "status": "ok",
         "removed": removed,
         "skipped": skipped,
         "icon": icon,
+        "manager_icon": manager_icon,
     }
 
 
@@ -402,6 +427,7 @@ def status(applications=None, desktop_path=None):
             state = "ok"
         files[key] = {"path": str(path), "status": state}
     files["icon_vortex"] = icon_status()
+    files["icon_manager"] = manager_icon_status()
     ok = all(item["status"] == "ok" for item in files.values())
     return {
         "status": "ok" if ok else "attention_required",
