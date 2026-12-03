@@ -99,6 +99,36 @@ def _read_vdf_paths(vdf_path):
     return paths
 
 
+def _libraryfolders_paths_resolvable(prefix, vdf_path):
+    """True when at least one libraryfolders.vdf path maps to a prefix dosdevice.
+
+    OVLS only creates libraryfolders.vdf when it is missing. A broken file with
+    a Wine drive letter that does not exist in the current prefix (for example
+    ``S:\\...`` without ``dosdevices/s:``) makes Vortex fail to discover Steam
+    games. Only clearly unresolvable files are considered broken; valid user
+    files are left untouched.
+    """
+    try:
+        paths = _read_vdf_paths(vdf_path)
+    except OSError:
+        return False
+    if not paths:
+        # No library path entries: not a broken drive-letter case. Preserve the
+        # existing file to avoid overwriting valid/unknown user content.
+        return True
+    dosdevices = Path(prefix).expanduser().resolve() / "pfx" / "dosdevices"
+    for raw in paths:
+        if not isinstance(raw, str):
+            continue
+        value = raw.strip().replace("/", "\\")
+        if len(value) < 2 or value[1] != ":":
+            continue
+        drive = value[0].lower()
+        if (dosdevices / f"{drive}:").is_symlink():
+            return True
+    return False
+
+
 def _steam_libraries(steam_root=None):
     steam_root = steam_root or steam.find_steam_root()
     if not steam_root:
@@ -141,10 +171,13 @@ def _render_library_vdf(wine_paths):
 
 
 def ensure_steam_library(prefix, steam_root=None, dry_run=False):
-    """Create Steam/config/libraryfolders.vdf when it is missing.
+    """Create or repair Steam/config/libraryfolders.vdf for Vortex discovery.
 
-    Existing files are left untouched: Vortex may have already written its own
-    library list, and the installer must not overwrite user configuration.
+    Existing files are left untouched unless every listed library path uses a
+    Wine drive letter that is not present in this prefix's dosdevices. That case
+    is treated as a broken OVLS/legacy file (e.g. ``S:\\...`` with no ``s:``),
+    because it prevents Vortex from discovering Steam games; the file is then
+    regenerated from registered Steam libraries.
     """
     prefix = Path(prefix).expanduser().resolve()
     state = _steam_library_state(prefix)
@@ -152,8 +185,14 @@ def ensure_steam_library(prefix, steam_root=None, dry_run=False):
         state["action"] = "skipped_no_steam"
         return state
     if state["config_present"]:
-        state["action"] = "present"
-        return state
+        if _libraryfolders_paths_resolvable(prefix, prefix / STEAM_CONFIG_REL):
+            state["action"] = "present"
+            return state
+        state["broken_library_paths"] = list(state.get("libraries") or [])
+        state["action"] = "would_repair" if dry_run else "repaired"
+        # Fall through: regenerate from current Steam libraries.
+    else:
+        state["action"] = "would_create" if dry_run else "created"
 
     libraries, host_root = _steam_libraries(steam_root)
     state["host_steam_root"] = host_root
@@ -167,7 +206,6 @@ def ensure_steam_library(prefix, steam_root=None, dry_run=False):
         state["action"] = "skipped_no_libraries"
         return state
 
-    state["action"] = "would_create" if dry_run else "created"
     if dry_run:
         return state
 
@@ -193,9 +231,12 @@ def installed_state(prefix, source):
     _vortex_dir, plugins_dir = extension_installer.resolve_plugin_directory(prefix)
     target = plugins_dir / extension_installer.EXTENSION_ID
     existing_host = extension_installer._read_installed_host(target)
+    existing_heroic = extension_installer._read_installed_file(
+        target, extension_installer.HEROIC_DISCOVERY_FILE
+    )
     try:
         source_dir, source_bytes = extension_installer._read_source_package(
-            source, prefix, existing_host=existing_host
+            source, prefix, existing_host=existing_host, existing_heroic=existing_heroic,
         )
     except extension_installer.HostMapRepairError as exc:
         return {
@@ -237,6 +278,11 @@ def installed_state(prefix, source):
     if host_path.is_symlink() or (host_path.exists() and not host_path.is_file()):
         result["status"] = "invalid_host_file"
         result["invalid_host_file"] = str(host_path)
+        return result
+    heroic_path = target / extension_installer.HEROIC_DISCOVERY_FILE
+    if heroic_path.is_symlink() or (heroic_path.exists() and not heroic_path.is_file()):
+        result["status"] = "invalid_managed_file"
+        result["invalid_managed_file"] = str(heroic_path)
         return result
 
     for name in source_bytes:
@@ -364,7 +410,7 @@ def install(
 
     before = installed_state(prefix_path, source)
     no_install_statuses = (
-        "stale_host", "invalid_host_file", "host_map_unrepairable", "invalid_target"
+        "stale_host", "invalid_host_file", "invalid_managed_file", "host_map_unrepairable", "invalid_target"
     )
     if dry_run:
         # Do not promise an action that the real install would refuse.

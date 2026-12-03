@@ -106,10 +106,18 @@ def selected_proton(prefix=None):
 def default_proton(prefix=None):
     """Return the Proton executable OVLS uses when the user did not pass one.
 
-    The tool selected in Steam for this prefix wins. Otherwise a recommended
-    tool (DW-Proton / Proton-GE) is preferred; no specific version is forced.
+    For Heroic Vortex prefixes, the runner configured in Heroic takes
+    precedence. Otherwise the tool selected in Steam for this prefix wins, then
+    a recommended tool (DW-Proton / Proton-GE) is preferred.
     """
     if prefix:
+        try:
+            import heroic
+            heroic_runner = heroic.proton_runner_for_prefix(prefix)
+        except Exception:
+            heroic_runner = None
+        if heroic_runner:
+            return heroic_runner
         chosen = selected_proton(prefix)
         if chosen:
             return chosen

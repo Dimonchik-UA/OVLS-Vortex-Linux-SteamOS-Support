@@ -1,0 +1,12 @@
+{
+  "1207666073": {
+    "winePrefix": "/home/deck/Games/Heroic/Prefixes/GOG Game",
+    "wineVersion": {
+      "bin": "/usr/bin/wine",
+      "name": "Wine - system",
+      "type": "wine"
+    }
+  },
+  "version": "v0",
+  "explicit": true
+}

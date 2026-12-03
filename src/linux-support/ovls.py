@@ -65,6 +65,10 @@ def cmd_launch(args):
             extra_args = ["--disable-gpu"]
         if args.vortex_args:
             extra_args.extend(args.vortex_args)
+
+        if _is_heroic_vortex_prefix(args.prefix):
+            return _run_heroic_vortex(args.prefix, args.vortex, vortex_args=extra_args)
+
         return proton.launch_vortex(
             args.proton or _default_proton(args.prefix),
             args.vortex,
@@ -81,12 +85,343 @@ def _default_proton(prefix=None):
     return proton.default_proton(prefix)
 
 
+def _is_heroic_vortex_prefix(prefix):
+    try:
+        import heroic
+        return heroic.vortex_prefix_info(prefix) is not None
+    except Exception:
+        return False
+
+
+def _heroic_nxm_launch_url(app_name, uri):
+    from urllib.parse import quote
+    return (
+        "heroic://launch?"
+        f"appName={quote(str(app_name), safe='')}"
+        "&runner=sideload"
+        f"&arg={quote('-d', safe='')}"
+        f"&arg={quote(str(uri), safe='')}"
+    )
+
+
+def _open_heroic_protocol(url):
+    import shutil
+    import subprocess
+    opener = shutil.which("xdg-open") or shutil.which("gio")
+    if not opener:
+        raise ValueError("No system opener found for heroic:// protocol (xdg-open/gio missing)")
+    cmd = [opener]
+    if os.path.basename(opener) == "gio":
+        cmd.append("open")
+    cmd.append(url)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return {"pid": proc.pid, "opener": opener}
+
+
+def _vortex_running_in_prefix(prefix):
+    """Best-effort check: is Vortex.exe running in this Wine prefix?
+
+    Used only to avoid Heroic full game relaunch when Vortex is already open.
+    A false negative falls back to heroic://launch; a false positive causes a
+    direct -d delivery attempt instead of a relaunch.
+
+    Detection is prefix-aware: a Vortex.exe process counts only when its
+    environment links it to the target prefix (STEAM_COMPAT_DATA_PATH == prefix
+    or WINEPREFIX == <prefix>/pfx). If /proc is unavailable or process data
+    cannot be read, returns False (no unjustified positive).
+    """
+    try:
+        prefix_path = Path(prefix).expanduser()
+        target_prefix = os.path.realpath(str(prefix_path))
+        target_pfx = os.path.realpath(str(prefix_path / "pfx"))
+    except Exception:
+        return False
+
+    proc_root = "/proc"
+    try:
+        if not os.path.isdir(proc_root):
+            return False
+        pids = os.listdir(proc_root)
+    except Exception:
+        return False
+
+    for pid in pids:
+        if not pid.isdigit():
+            continue
+        proc_dir = os.path.join(proc_root, pid)
+        try:
+            with open(os.path.join(proc_dir, "cmdline"), "rb") as f:
+                cmdline_raw = f.read()
+        except Exception:
+            continue
+        if not cmdline_raw:
+            continue
+        cmdline_args = [a.decode("utf-8", errors="replace") for a in cmdline_raw.split(b"\0") if a]
+        if not any("Vortex.exe" in arg for arg in cmdline_args):
+            continue
+
+        try:
+            with open(os.path.join(proc_dir, "environ"), "rb") as f:
+                environ_raw = f.read()
+        except Exception:
+            continue
+        if not environ_raw:
+            continue
+
+        env = {}
+        for entry in environ_raw.split(b"\0"):
+            if not entry or b"=" not in entry:
+                continue
+            key, value = entry.split(b"=", 1)
+            try:
+                env[key.decode("utf-8", errors="replace")] = value.decode("utf-8", errors="replace")
+            except Exception:
+                continue
+
+        try:
+            compat = env.get("STEAM_COMPAT_DATA_PATH")
+            if compat and os.path.realpath(str(Path(compat).expanduser())) == target_prefix:
+                return True
+            wineprefix = env.get("WINEPREFIX")
+            if wineprefix and os.path.realpath(str(Path(wineprefix).expanduser())) == target_pfx:
+                return True
+        except Exception:
+            continue
+
+    return False
+
+
+def _heroic_runner_command(prefix, vortex_exe, uri=None, vortex_args=None):
+    """Build Heroic-configured runner command for Vortex.
+
+    Autonomous Heroic path: no Steam Proton discovery, no Steam compatdata lookup,
+    no steam.find_steam_root(). Used for Heroic NXM direct delivery and for normal
+    Heroic launch when OVLS launcher/cmd_launch runs Vortex.
+    """
+    import heroic
+    info = heroic.vortex_prefix_info(prefix) or {}
+    wine_version = None
+    for game in info.get("games") or []:
+        wv = game.get("wine_version")
+        if isinstance(wv, dict) and wv.get("bin"):
+            wine_version = wv
+            break
+    if not wine_version:
+        raise ValueError("Heroic runner not found in GamesConfig for prefix")
+
+    bin_path = str(Path(str(wine_version.get("bin"))).expanduser())
+    wtype = str(wine_version.get("type") or "").lower()
+    name = str(wine_version.get("name") or "").lower()
+    is_proton = wtype == "proton" or "proton" in name or os.path.basename(bin_path) == "proton"
+    if not os.path.isfile(bin_path):
+        raise ValueError(f"Heroic runner binary not found: {bin_path}")
+
+    prefix = Path(prefix).expanduser()
+    compat = str(prefix)
+    wineprefix = str(prefix / "pfx")
+    env = os.environ.copy()
+    env["WINEPREFIX"] = wineprefix
+    env["STEAM_COMPAT_DATA_PATH"] = compat
+    # Proton runtime requires this var; keep existing value if present,
+    # otherwise use a neutral fallback (not Steam root discovery/compatdata).
+    if not env.get("STEAM_COMPAT_CLIENT_INSTALL_PATH"):
+        env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = compat
+    # Protonfixes expects UMU_ID/SteamAppId/SteamGameId or digits in
+    # STEAM_COMPAT_DATA_PATH; Heroic prefixes have no app-id digits in path.
+    env.setdefault("UMU_ID", "umu-default")
+    env.setdefault("GAMEID", "umu-default")
+
+    args = [str(a) for a in (vortex_args or []) if str(a)]
+    if args and args[0] == "--":
+        args = args[1:]
+    if uri:
+        # -d URI must be present; avoid duplicating if caller already included it.
+        has_d = any(a == "-d" for a in args)
+        if not has_d:
+            args = ["-d", str(uri)] + args
+        elif str(uri) not in args:
+            args = args + [str(uri)]
+
+    if is_proton:
+        cmd = [bin_path, "waitforexitandrun", str(vortex_exe), *args]
+    else:
+        cmd = [bin_path, str(vortex_exe), *args]
+    return cmd, env
+
+
+def _find_vortex_userdata_dirs(prefix):
+    prefix = Path(prefix).expanduser()
+    users_dir = prefix / "pfx" / "drive_c" / "users"
+    found = []
+    if not users_dir.is_dir():
+        return found
+    try:
+        for user_dir in users_dir.iterdir():
+            if not user_dir.is_dir():
+                continue
+            candidate = user_dir / "AppData" / "Roaming" / "Vortex"
+            if candidate.is_dir():
+                found.append(candidate)
+    except OSError:
+        return found
+    # Prefer steamuser if present for determinism.
+    found.sort(key=lambda p: (0 if p.parts[-4] == "steamuser" else 1, str(p)))
+    return found
+
+
+def _write_pending_nxm(prefix, uri):
+    """Write NXM handoff file for the running Vortex OVLS extension.
+
+    Overwrites a single file (no accumulation). Extension consumes and deletes it.
+    """
+    import json, time, tempfile
+    dirs = _find_vortex_userdata_dirs(prefix)
+    if not dirs:
+        raise ValueError("Vortex userData directory not found in prefix")
+    payload = {"url": uri, "ts": int(time.time()), "pid": os.getpid()}
+    last_err = None
+    for d in dirs:
+        target = d / "ovls-pending-nxm.json"
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".ovls-nxm-", dir=str(d))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(payload, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, target)
+            finally:
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except OSError:
+                    pass
+            return {"path": str(target)}
+        except OSError as exc:
+            last_err = exc
+    raise ValueError(f"Could not write pending NXM file: {last_err}")
+
+
+def _spawn_heroic_vortex(prefix, vortex_args=None, log_path=None, vortex_exe=None, uri=None):
+    """Detached Heroic launch. Autonomous: no Steam discovery/client path."""
+    import subprocess
+    prefix = Path(prefix).expanduser()
+    exe = Path(vortex_exe).expanduser() if vortex_exe else (
+        prefix / "pfx" / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
+    )
+    if not exe.is_file():
+        raise ValueError(f"Vortex.exe not found: {exe}")
+    cmd, env = _heroic_runner_command(prefix, exe, uri=uri, vortex_args=vortex_args)
+    resolved_log = str(Path(log_path).expanduser()) if log_path else None
+    log_f = None
+    if resolved_log:
+        try:
+            Path(resolved_log).parent.mkdir(parents=True, exist_ok=True)
+            # Overwrite: keep only last diagnostic, no unbounded growth.
+            log_f = open(resolved_log, "wb")
+        except Exception:
+            log_f = None
+            resolved_log = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_f if log_f is not None else subprocess.DEVNULL,
+            stderr=log_f if log_f is not None else subprocess.DEVNULL,
+            start_new_session=True,
+            cwd=os.path.expanduser("~"),
+        )
+    finally:
+        if log_f is not None:
+            try:
+                log_f.close()
+            except Exception:
+                pass
+    result = {"pid": proc.pid, "command": cmd[0]}
+    if resolved_log:
+        result["log"] = resolved_log
+    return result
+
+
+def _spawn_heroic_nxm_direct(prefix, uri):
+    """Fallback direct NXM launch (diagnostics/fallback)."""
+    return _spawn_heroic_vortex(
+        prefix,
+        vortex_args=["-d", uri],
+        log_path=str(desktop.data_home() / "ovls" / "nxm-direct.log"),
+        uri=uri,
+    )
+
+
+def _run_heroic_vortex(prefix, vortex_exe, vortex_args=None):
+    """Foreground Heroic launch for cmd_launch. Autonomous: no Steam dependency."""
+    import subprocess
+    prefix = Path(prefix).expanduser()
+    exe = Path(vortex_exe).expanduser()
+    if not exe.is_file():
+        raise ValueError(f"Vortex.exe not found: {exe}")
+    cmd, env = _heroic_runner_command(prefix, exe, uri=None, vortex_args=vortex_args)
+    return subprocess.run(cmd, env=env, check=False).returncode
+
+
 def cmd_nxm(args):
     uri = (args.uri or "").strip()
     if not uri.lower().startswith("nxm://"):
         print("NXM handler: expected an nxm:// URL", file=sys.stderr)
         return 2
     prefix = Path(args.prefix).expanduser()
+
+    if _is_heroic_vortex_prefix(prefix):
+        try:
+            import heroic
+            app, err = heroic.find_heroic_vortex_sideload_app(prefix)
+            if err or not app:
+                raise ValueError(
+                    f"Heroic Vortex sideload app not found for prefix: {err or 'unknown'}"
+                )
+            if _vortex_running_in_prefix(prefix):
+                try:
+                    result = _write_pending_nxm(prefix, uri)
+                    result.update({
+                        "status": "queued",
+                        "uri": uri,
+                        "handler": "heroic_extension_handoff",
+                        "app_name": app["app_name"],
+                        "prefix": str(prefix),
+                    })
+                except Exception as handoff_exc:
+                    # Fallback: direct launch (may hit single-instance/DB lock race).
+                    result = _spawn_heroic_nxm_direct(prefix, uri)
+                    result.update({
+                        "status": "launched",
+                        "uri": uri,
+                        "handler": "heroic_direct_running",
+                        "app_name": app["app_name"],
+                        "prefix": str(prefix),
+                        "handoff_error": str(handoff_exc),
+                    })
+            else:
+                launch_url = _heroic_nxm_launch_url(app["app_name"], uri)
+                result = _open_heroic_protocol(launch_url)
+                result.update({
+                    "status": "launched",
+                    "uri": uri,
+                    "handler": "heroic_protocol",
+                    "app_name": app["app_name"],
+                    "prefix": str(prefix),
+                })
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError) as exc:
+            print(f"NXM handler failed: {exc}", file=sys.stderr)
+            return 2
+
     vortex = args.vortex or str(
         prefix / "pfx" / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
     )

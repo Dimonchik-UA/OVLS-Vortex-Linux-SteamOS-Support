@@ -15,6 +15,7 @@ OVLS runs on SteamOS/Linux and enables the official Windows version of Vortex to
 | Proton Experimental | Window and cursor issues observed in testing | |
 | Python 3 | Required | Needed to run OVLS |
 | kdialog or zenity | Required for GUI | CLI works without either |
+| Heroic Games Launcher | Optional | OVLS can detect Heroic installations and games (GOG/Epic/Legendary, Amazon/Nile, sideload) for diagnostics, Heroic Vortex prefix discovery/selection, Heroic runner launch, NXM handling, and Heroic Auto Discovery. Heroic game install directories are not auto-added to `host.json` staging volumes. |
 
 Both DW-Proton Latest and Proton-GE Latest are recommended for use with OVLS; both worked normally with Vortex in our tests. These compatibility recommendations are not requirements and are not used to detect the prefix. In automatic selection they form the preferred fallback group only when neither Steam nor the prefix records an installed tool; the order is described below.
 
@@ -94,6 +95,52 @@ Prefix locations used automatically, in order:
 Both `pfx/drive_c/users/` and `Vortex.exe` are required: a directory that only has `users/` is not treated as a Vortex installation. Additional Steam libraries are scanned when they are present and mounted; an unmounted library cannot be searched until its filesystem is available. DW-Proton and GE-Proton are recommended for running Vortex, but they are not required and are not used to detect the prefix.
 
 When several prefixes are shown, each is labelled with the detected Proton version and storage type: `Internal storage`, `SD card`, or `Storage type unknown`. The label comes from the filesystem device (kernel MMC type for SD/eMMC, udev data for internal NVMe), not from the directory name. A real SD card has not been verified in the test environment; USB card readers and unknown devices are reported as `Storage type unknown`.
+
+## Heroic Games Launcher detection
+
+OVLS can detect Heroic Games Launcher installations and report them in diagnostics. Heroic Vortex prefixes found through Heroic configuration are also offered in the existing prefix chooser; when launching a Heroic prefix, OVLS uses the runner configured in Heroic.
+
+### Detected Heroic sources
+
+OVLS looks for Heroic configuration in the following locations (in order):
+
+1. `~/.config/heroic` (native installation)
+2. `~/.var/app/com.heroicgameslauncher.hgl/config/heroic` (Flatpak installation)
+
+Both native and Flatpak installations are checked. If both exist, games from both are merged (duplicates by runner and game ID are removed).
+
+### Detected game stores
+
+| Store | Data source | Notes |
+|-------|-------------|-------|
+| GOG | `gog_store/installed.json` | Games installed through Heroic's GOG integration |
+| Epic / Legendary | `legendaryConfig/legendary/installed.json` or `~/.config/legendary/installed.json` | Games installed through Heroic's Epic integration |
+| Amazon / Nile | `nile_config/nile/installed.json` or `store_cache/nile_library.json` | Games installed through Heroic's Amazon integration |
+| Sideload | `sideload_apps/library.json` | Manually added games and applications |
+
+For each detected game, OVLS reads the per-game configuration from `GamesConfig/<game_id>.json` to obtain the Wine prefix and Wine version used by Heroic.
+
+### Heroic integration limitations
+
+- OVLS reads Heroic game/library configuration read-only and does not modify Heroic-installed games or their Wine prefixes. For a Heroic Vortex prefix, OVLS may also update the existing Heroic sideload Vortex entry (executable path, title, and OVLS artwork) and restore those OVLS-managed fields on uninstall.
+- OVLS does not launch Heroic games. Vortex launches games through its own game extensions or manual game configuration.
+- Official Vortex does not automatically detect Heroic games by default. Manual addition in Vortex remains the confirmed user path (see below). OVLS 0.7.0 includes Heroic Auto Discovery (snapshot + extension apply, GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`), but end-to-end runtime validation with a real Heroic-installed Epic Games or GOG title has not yet been completed.
+- The Wine prefix and Wine version detected from Heroic are reported in diagnostics but OVLS does not use them to launch games or tools.
+- Zoom Platform (experimental Heroic store) is not yet supported.
+
+### Adding a Heroic game to Vortex manually
+
+Since official Vortex does not auto-detect Heroic games, you need to add them manually:
+
+1. Open Vortex and go to **Games** → **Add Game** (or use the game search).
+2. Search for the game (e.g., a GOG or Epic title that Vortex has an extension for).
+3. When Vortex reports the game is not discovered, set the game path manually.
+4. In the file browser, navigate to the Heroic game installation directory using the `Z:` drive (which maps to `/`):
+   - Example: `Z:\home\deck\Games\Heroic\<Game Name>`
+5. Set the staging folder to a location on the same volume as the game (see [Staging folder](staging.md)).
+6. Vortex will use the game path and staging folder for mod deployment.
+
+OVLS does not auto-add Heroic install directories to `host.json` volumes. Heroic can work with Linux paths and handle same-volume staging for its games; OVLS provides Heroic detection/status and prefix selection, while Vortex/OVLS staging fix handles deployment problems as usual.
 
 ## Python requirements
 

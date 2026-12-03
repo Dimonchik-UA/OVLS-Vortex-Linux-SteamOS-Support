@@ -5,15 +5,19 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import heroic_discovery
 import steam
 import tempfiles
 
 
 EXTENSION_ID = "ovls-json-ipc-v2"
-MANAGED_FILES = ("info.json", "index.js")
+MANAGED_FILES = ("info.json", "index.js", "heroicDiscovery.js")
 # Generated on install: describes the Windows view of the host mods directory so
 # the extension can offer a same-drive staging folder. Removed with the rest.
 HOST_FILE = "host.json"
+# Generated on install: Heroic discovery snapshot for future Architecture C
+# apply. Managed like host.json but not a staging blocker.
+HEROIC_DISCOVERY_FILE = heroic_discovery.SNAPSHOT_FILENAME
 
 # Vortex skips plugin directories whose name ends with ".installing" while it
 # scans the plugin directory (renderer.js: /\.installing$/i.test(name)).
@@ -359,18 +363,45 @@ def _host_payload(prefix_path, home=None, steam_root=None, existing_host=None, w
     return (json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
 
 
-def _read_installed_host(target):
-    """Bytes of an already installed host.json, if it is a regular file."""
-    host = Path(target) / HOST_FILE
+def _read_installed_file(target, name):
+    """Bytes of an installed managed file, if it is a regular file."""
+    path = Path(target) / name
     try:
-        if host.is_symlink() or not host.is_file():
+        if path.is_symlink() or not path.is_file():
             return None
-        return host.read_bytes()
+        return path.read_bytes()
     except OSError:
         return None
 
 
-def _read_source_package(source_path, prefix_path=None, home=None, steam_root=None, existing_host=None):
+def _read_installed_host(target):
+    """Bytes of an already installed host.json, if it is a regular file."""
+    return _read_installed_file(target, HOST_FILE)
+
+
+def _heroic_snapshot_bytes(prefix_path, home=None, existing_heroic=None):
+    """Deterministic bytes for the managed Heroic discovery snapshot."""
+    snapshot = heroic_discovery.build_snapshot(prefix_path, home=home)
+    if existing_heroic:
+        try:
+            old = json.loads(
+                existing_heroic.decode("utf-8")
+                if isinstance(existing_heroic, bytes)
+                else existing_heroic
+            )
+        except Exception:
+            old = None
+        if (
+            isinstance(old, dict)
+            and heroic_discovery.semantic_snapshot(old) == heroic_discovery.semantic_snapshot(snapshot)
+        ):
+            return existing_heroic if isinstance(existing_heroic, bytes) else heroic_discovery.snapshot_bytes(old)
+    return heroic_discovery.snapshot_bytes(snapshot)
+
+
+def _read_source_package(
+    source_path, prefix_path=None, home=None, steam_root=None, existing_host=None, existing_heroic=None
+):
     source = Path(source_path).expanduser().resolve(strict=True)
     if not source.is_dir():
         raise ValueError(f"Extension source is not a directory: {source}")
@@ -397,6 +428,10 @@ def _read_source_package(source_path, prefix_path=None, home=None, steam_root=No
         )
         if host_bytes is not None:
             package_files[HOST_FILE] = host_bytes
+        # Always write a safe snapshot (possibly empty) when prefix context exists.
+        package_files[HEROIC_DISCOVERY_FILE] = _heroic_snapshot_bytes(
+            prefix_path, home=home, existing_heroic=existing_heroic
+        )
     return source, package_files
 
 
@@ -409,10 +444,11 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
         raise ValueError(f"Extension target exists and is not a directory: {target}")
 
     existing_host = _read_installed_host(target)
+    existing_heroic = _read_installed_file(target, HEROIC_DISCOVERY_FILE)
     try:
         source, source_bytes = _read_source_package(
             source_path, prefix_path, home=home, steam_root=steam_root,
-            existing_host=existing_host,
+            existing_host=existing_host, existing_heroic=existing_heroic,
         )
     except HostMapRepairError as exc:
         return {
@@ -446,6 +482,16 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             "extension_id": EXTENSION_ID,
             "target": str(target),
             "invalid_host_file": str(host_path),
+        }
+    heroic_path = target / HEROIC_DISCOVERY_FILE
+    if target.is_dir() and (
+        heroic_path.is_symlink() or (heroic_path.exists() and not heroic_path.is_file())
+    ):
+        return {
+            "status": "invalid_managed_file",
+            "extension_id": EXTENSION_ID,
+            "target": str(target),
+            "invalid_managed_file": str(heroic_path),
         }
 
     if target.is_dir() and all(
@@ -530,7 +576,7 @@ def remove_extension(prefix_path):
 
     removed = []
     skipped = []
-    for name in MANAGED_FILES + (HOST_FILE,):
+    for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE):
         package_file = target / name
         if package_file.is_symlink() or not package_file.exists():
             continue
@@ -644,3 +690,51 @@ def is_installed(prefix_path):
     if target.is_symlink() or not target.is_dir():
         return False
     return (target / "info.json").is_file()
+
+
+def refresh_heroic_snapshot(prefix_path, home=None):
+    """Best-effort refresh of the managed Heroic discovery snapshot.
+
+    Writes ``heroic-discovery.json`` into the installed OVLS extension dir.
+    Returns a status dict; never raises for missing Heroic/games/prefix mapping.
+    """
+    try:
+        _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
+    except (OSError, ValueError) as exc:
+        return {"status": "unresolved", "reason": str(exc)}
+    target = plugins_dir / EXTENSION_ID
+    if target.is_symlink() or not target.is_dir():
+        return {"status": "not_installed", "target": str(target)}
+    snapshot_path = target / HEROIC_DISCOVERY_FILE
+    if snapshot_path.is_symlink() or (snapshot_path.exists() and not snapshot_path.is_file()):
+        return {
+            "status": "invalid_managed_file",
+            "target": str(snapshot_path),
+        }
+    existing = _read_installed_file(target, HEROIC_DISCOVERY_FILE)
+    try:
+        payload = _heroic_snapshot_bytes(prefix_path, home=home, existing_heroic=existing)
+    except Exception as exc:
+        return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
+    if existing == payload:
+        return {"status": "unchanged", "target": str(snapshot_path)}
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{HEROIC_DISCOVERY_FILE}.", suffix=".tmp", dir=str(target)
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, snapshot_path)
+        finally:
+            try:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+            except OSError:
+                pass
+    except OSError as exc:
+        return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
+    return {"status": "written", "target": str(snapshot_path)}

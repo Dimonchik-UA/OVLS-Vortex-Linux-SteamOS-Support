@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 import desktop
+import extension_installer
 import package
 import proton
 import steam
@@ -184,7 +185,7 @@ def _select_proton(prefix=None):
     if selected:
         return selected
     try:
-        path = proton.default_proton()
+        path = proton.default_proton(prefix)
     except ValueError as exc:
         show_message(f"OVLS: {exc}")
         return None
@@ -228,9 +229,13 @@ def run(argv=None):
         except OSError as exc:
             print(f"OVLS: cannot save config: {exc}", file=sys.stderr)
 
-    proton_path = _select_proton(prefix)
-    if not proton_path:
-        return 1
+    # Architecture C stage 1: refresh Heroic discovery snapshot on launch.
+    try:
+        snap = extension_installer.refresh_heroic_snapshot(str(prefix))
+        if snap.get("status") not in ("unchanged", "not_installed"):
+            print(f"OVLS: heroic discovery snapshot: {snap.get('status')}", file=sys.stderr)
+    except Exception as exc:
+        print(f"OVLS: heroic discovery snapshot refresh failed: {exc}", file=sys.stderr)
 
     # Default Electron args for better Wine performance; can be overridden via OVLS_VORTEX_ARGS
     if os.environ.get("OVLS_VORTEX_ARGS"):
@@ -239,28 +244,47 @@ def run(argv=None):
         extra_vortex_args = ["--disable-gpu"]
 
     try:
-        result = proton.spawn_vortex(
-            proton_path,
-            str(vortex),
-            str(prefix),
-            log_path=str(desktop.state_home() / "ovls" / "launch.log"),
-            vortex_args=extra_vortex_args,
-        )
-    except (OSError, ValueError) as exc:
-        show_message(f"Could not start Vortex:\n{exc}")
-        return 2
+        import ovls as _ovls
+        heroic_prefix = _ovls._is_heroic_vortex_prefix(prefix)
+    except Exception:
+        _ovls = None
+        heroic_prefix = False
 
-    print(
-        json.dumps(
-            {
-                "status": "launched",
-                "prefix": str(prefix),
-                "vortex": str(vortex),
-                "proton": proton_path,
-                **result,
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-    )
+    if heroic_prefix:
+        proton_path = None
+        try:
+            result = _ovls._spawn_heroic_vortex(
+                str(prefix),
+                vortex_args=extra_vortex_args,
+                log_path=str(desktop.state_home() / "ovls" / "launch.log"),
+                vortex_exe=str(vortex),
+            )
+        except (OSError, ValueError) as exc:
+            show_message(f"Could not start Vortex:\n{exc}")
+            return 2
+    else:
+        proton_path = _select_proton(prefix)
+        if not proton_path:
+            return 1
+        try:
+            result = proton.spawn_vortex(
+                proton_path,
+                str(vortex),
+                str(prefix),
+                log_path=str(desktop.state_home() / "ovls" / "launch.log"),
+                vortex_args=extra_vortex_args,
+            )
+        except (OSError, ValueError) as exc:
+            show_message(f"Could not start Vortex:\n{exc}")
+            return 2
+
+    payload = {
+        "status": "launched",
+        "prefix": str(prefix),
+        "vortex": str(vortex),
+        **result,
+    }
+    if proton_path:
+        payload["proton"] = proton_path
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0

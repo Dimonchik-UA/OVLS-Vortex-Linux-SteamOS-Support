@@ -26,17 +26,17 @@ OVLS Manager provides five actions:
 
 | Action | What it does |
 |--------|--------------|
-| **Install / Update** | Installs or updates the OVLS Extension in the selected Vortex prefix, registers the NXM handler and desktop shortcuts in your user XDG directories, updates the existing Steam non-Steam shortcut for that prefix, and installs its Steam Library artwork. Waits up to five minutes for Steam to close; on timeout the whole operation is cancelled before any component changes. |
+| **Install / Update** | Installs or updates the OVLS Extension in the selected Vortex prefix and registers the NXM handler and desktop shortcuts in your user XDG directories. For a Steam prefix, it updates the existing Steam non-Steam shortcut and its artwork and waits up to five minutes for Steam to close; on timeout the whole operation is cancelled before any component changes. For a Heroic prefix, it waits up to five minutes for Heroic to close, updates the existing Heroic sideload Vortex entry, and does not touch Steam shortcut/artwork. |
 | **Select Vortex prefix (pfx)** | Opens a manual directory chooser to switch the Proton prefix OVLS uses. If a prefix is already configured, Vortex in that prefix must be closed first. |
-| **Verify** | Checks that the installed copy, Extension, NXM handler, desktop shortcuts, Steam shortcut, Steam artwork, and Steam library configuration are present and correct, and shows the installed OVLS version. Steam shortcut/artwork problems are reported as `skipped` or `attention_required` without aborting installation. |
+| **Verify** | Checks that the installed copy, Extension, NXM handler, desktop shortcuts, and launcher integration for the selected prefix (Steam shortcut/artwork or Heroic sideload shortcut), and shows the installed OVLS version. Shortcut/artwork/integration problems are reported as `skipped` or `attention_required` without aborting installation. Steam library configuration is checked in verification data but is not shown as a separate Manager line. |
 | **Paths & Folders** | Opens the folder submenu with the prefix folder, discovered games and their Mods folders, and Mod Downloads Folder. |
-| **Uninstall** | Restores the Steam shortcut and artwork from the baseline (or, for a legacy installation, from the oldest suitable timestamped backup) after Steam closes, then removes OVLS components (Extension, NXM handler, shortcuts, backups). Vortex, mods, prefix, and user settings are not touched. |
+| **Uninstall** | Restores the launcher integration from the baseline (Steam shortcut/artwork for a Steam prefix, or Heroic sideload Vortex entry for a Heroic prefix), then removes OVLS components (Extension, NXM handler, shortcuts, backups). Vortex, mods, prefix, and user settings are not touched. |
 
 ## Using OVLS Manager
 
 ### Install / Update
 
-Use this action to (re)install the OVLS Extension in the selected Proton prefix, register the NXM handler and desktop shortcuts, update the existing Steam non-Steam shortcut for that prefix, and install its Steam Library artwork. OVLS Manager may check GitHub Releases for updates:
+Use this action to (re)install the OVLS Extension in the selected Proton prefix and register the NXM handler and desktop shortcuts. For a Steam prefix, it also updates the existing Steam non-Steam shortcut and installs its Steam Library artwork; for a Heroic prefix, it updates the existing Heroic sideload Vortex entry and does not touch Steam shortcut/artwork. OVLS Manager may check GitHub Releases for updates:
 - If you decline the GitHub update, Manager can continue with a normal update from the already installed copy.
 - If the GitHub update check is unavailable (for example, offline), Manager can use the normal update path from the already installed copy.
 - If you confirm the GitHub update but download, SHA-256 verification, preparation, or installation fails, Manager reports the error; there is no automatic fallback to the normal update.
@@ -46,24 +46,23 @@ OVLS Manager will:
 1. Check that your prefix is set and contains `Vortex.exe`.
 2. Check that OVLS is installed in `~/.local/share/ovls/`.
 3. Verify Vortex is not running.
-4. Copy the Extension, register the NXM handler, create shortcuts, update the Steam non-Steam shortcut for the selected prefix, and install its artwork into that Steam user's `config/grid/`.
+4. Copy the Extension, register the NXM handler, and create shortcuts. For a Steam prefix, OVLS also updates the existing Steam non-Steam shortcut for that prefix and installs its artwork into that Steam user's `config/grid/`. For a Heroic prefix, OVLS updates the existing Heroic sideload Vortex entry instead.
 
-If Vortex is running, Manager will ask you to close it first. Steam must be closed while OVLS changes `shortcuts.vdf` or the artwork files; OVLS waits up to about five minutes. If Steam is still open after that, the whole install/update is cancelled before any component is changed, and Steam is never killed or restarted. If a previous restore could not be completed, OVLS reports it and retries on the next install/update; the shortcut and artwork are not changed until the restore succeeds.
+If Vortex is running, Manager will ask you to close it first. For a Steam prefix, Steam must be closed while OVLS changes `shortcuts.vdf` or the artwork files; OVLS waits up to about five minutes. If Steam is still open after that, the whole install/update is cancelled before any component is changed, and Steam is never killed or restarted. If a previous Steam restore could not be completed, OVLS reports it and retries on the next install/update; the shortcut and artwork are not changed until the restore succeeds. For a Heroic prefix, OVLS waits up to five minutes for Heroic to close; if Heroic is still running after that, the whole install/update is cancelled before any component is changed.
 
 ### Verify
 
 Use this action to check the health of your OVLS installation. Verify checks:
 
-- The selected prefix and the Proton compatibility tool selected for it (shown in the graphical Verify only)
+- The selected prefix and, in the graphical Verify, the Proton tool for a Steam prefix or the Heroic runner for a Heroic prefix
 - The installed OVLS copy (all manifest files present and unchanged) and its version
 - Desktop shortcuts
-- The Steam non-Steam shortcut for the selected prefix and its Library artwork
+- Launcher integration for the selected prefix: the Steam non-Steam shortcut and its Library artwork for a Steam prefix, or the Heroic sideload Vortex entry for a Heroic prefix
 - The NXM handler registration
 - The Vortex Extension inside your prefix
 - The Vortex uninstall key
-- Steam library configuration (shown in Manager only; the installer's Verify does not show it)
 
-The graphical installer and Manager show an `OVLS version:` line with the version of the installed OVLS copy. If no version is available, they show `OVLS version: unknown`. They also show a `Proton:` line with the tool selected for the chosen prefix; if none can be determined, it shows `Proton: Proton not detected`. The command-line `bash install.sh verify` result is JSON (including copy `version`/`version_status` fields) and does not print those GUI lines.
+The graphical installer and Manager show an `OVLS version:` line with the version of the installed OVLS copy. If no version is available, they show `OVLS version: unknown`. For a Steam prefix they show a `Proton:` line; for a Heroic prefix they show a `Heroic runner:` line. If no tool/runner can be determined, the corresponding line reports that it was not detected. The command-line `bash install.sh verify` result is JSON (including copy `version`/`version_status` fields and `installation.steam_library`) and does not print those GUI lines.
 
 ### Paths & Folders
 
@@ -114,7 +113,11 @@ Use this action to remove OVLS components. Uninstall removes only OVLS-owned fil
 - Leftover data of the former JSON IPC channel (`OVLS_IPC_V2` in the Vortex folder of the selected prefix), if an older OVLS version created it; other files in that folder are kept
 - The update cache, recognized OVLS temporary files (tagged `ovls-update-*` and `ovls-help-*`, shortcut/artwork atomic leftovers and diagnostic probes), `mimeapps.list.ovls-backup-*` copies, recognized registry backups, the Steam baseline/pending files and recognized timestamped backup directories under the default `backups/` root. Unknown files in `backups/`, unrelated temporary files such as `.ovls-stage-*` or `.libraryfolders-*.tmp`, and a custom `--backup-root` outside the default directory are not removed by Uninstall.
 
-Uninstall first waits for Steam to close (without a time limit; Steam is never killed or restarted), then restores the four shortcut fields and the four artwork files from the baseline. Shortcut fields changed after OVLS and artwork with a different hash are kept as user data and listed in the result. The Non-Steam shortcut itself is never created or deleted. If no baseline exists, OVLS tries the oldest surviving timestamped backup that contains that shortcut from before OVLS changed it and restores from that temporary copy; if none exists, it reports that the original Steam state is unknown and cannot be restored automatically. Vortex, its prefix, user mods, staging folders and user settings are **not** removed.
+For a Steam prefix, Uninstall first waits up to five minutes for Steam to close (Steam is never killed or restarted). If Steam is still running after the timeout, uninstall is blocked before any component is removed. After Steam closes, OVLS restores the four shortcut fields and the four artwork files from the baseline. Shortcut fields changed after OVLS and artwork with a different hash are kept as user data and listed in the result. The Non-Steam shortcut itself is never created or deleted. If no baseline exists, OVLS tries the oldest surviving timestamped backup that contains that shortcut from before OVLS changed it and restores from that temporary copy; if none exists, it reports that the original Steam state is unknown and cannot be restored automatically.
+
+For a Heroic prefix, Uninstall waits up to five minutes for Heroic to close, then restores the OVLS-managed Heroic sideload Vortex entry from its baseline before removing OVLS components. Steam shortcut/artwork restore is not used.
+
+Vortex, its prefix, user mods, staging folders and user settings are **not** removed.
 
 Uninstall uses the saved valid prefix without asking again. If no valid prefix is configured, OVLS applies the same search as Install / Update and asks you to choose only when several Vortex prefixes are found. If the chosen prefix contains Vortex but no OVLS Extension, uninstall is blocked and the installed copy, shortcuts, NXM handler, and settings are kept.
 

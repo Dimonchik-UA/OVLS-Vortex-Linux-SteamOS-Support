@@ -856,7 +856,7 @@ class ManagerTest(unittest.TestCase):
         }
         with mock.patch.object(manager.package, "verify", return_value=result), \
              mock.patch.object(
-                 manager.updater, "current_local_version", return_value="0.6.1"
+                 manager.updater, "current_local_version", return_value="0.7.0"
              ) as version:
             manager.action_verify()
 
@@ -864,7 +864,7 @@ class ManagerTest(unittest.TestCase):
         text = self.show_info.call_args[0][0]
         self.assertEqual(
             [line for line in text.splitlines() if line.startswith("OVLS version:")],
-            ["OVLS version: 0.6.1"],
+            ["OVLS version: 0.7.0"],
         )
         self.show_message.assert_not_called()
 

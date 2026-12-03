@@ -23,7 +23,7 @@ Desktop integration for the NXM handler: creates the NXM wrapper (`ovls-nxm`) in
 System diagnostics: collects Proton version, prefix state, Steam library information, filesystem checks.
 
 ### `extension_installer.py`
-Installs and removes the Vortex Extension (`info.json`, `index.js`) into the Proton prefix plugin directory. Also generates `host.json` with the host mods directory (`modsRoot`) and, in v2, volume anchors from the real Steam libraries for staging folder detection.
+Installs and removes the Vortex Extension (`info.json`, `index.js`, `heroicDiscovery.js`) into the Proton prefix plugin directory. Also generates `host.json` with the host mods directory (`modsRoot`) and, in v2, volume anchors from the real Steam libraries for staging folder detection. It also generates and removes `heroic-discovery.json` for Heroic Auto Discovery and can refresh the Heroic snapshot on launch when the Extension is installed.
 
 ### `filesystem.py`
 Filesystem checks: case sensitivity, hardlink support, and writability (`check_case_sensitivity`, `check_hardlink`, `check_writable`). There is no free-space check.
@@ -49,6 +49,9 @@ Autonomous package management: stages and verifies the new source tree, backs up
 ### `proton.py`
 Proton discovery and launch: finds installed Proton tools and resolves the selected tool to an executable. The read-only parsing of Steam's `config.vdf` `CompatToolMapping` and the `compatdata/<appid>/config_info` fallback lives in `steam.py` (`selected_proton_name()`). `proton.py` calls it from `selected_proton()`, then checks that the named tool is installed; the recommended-tool fallback (DW-Proton / Proton-GE, then any available Proton) applies only when no installed tool was selected. It also owns the launch/NXM log rotation limits and starts the detached `logpump.py` for `spawn_vortex()`. Never edits the Steam selection; no specific version is required.
 
+### `logpump.py`
+Detached rotating-log helper started by `proton.py` for `launch.log` and `nxm.log`: reads Vortex/Proton output from a pipe and writes it to a rotating file (1 MB per file, two backups) while Vortex is running. It exits on EOF when Vortex closes its output. It is not a general logging module; `ovls.log` uses `core.setup_logging()` instead.
+
 ### `registry.py`
 Windows registry operations for Proton prefix: creates/repairs uninstall keys.
 
@@ -67,7 +70,22 @@ The hidden `ovls-nxm.desktop` protocol-handler entry belongs to `desktop.py`, no
 Steam discovery: finds Steam root, library folders, installed games and Vortex prefixes under `steamapps/compatdata/*`.
 
 ### `steam_shortcuts.py`
-Integration into an existing Steam non-Steam shortcut: a minimal binary VDF reader/writer preserves unknown fields and trailing bytes, targets one record by the appid of the selected prefix (or the saved `steam_shortcut_appid`), writes a backup and atomically replaces `shortcuts.vdf`. Install / Update first waits up to five minutes for Steam; a timeout cancels the whole operation before components change. Before the first integration an immutable baseline is saved; a failed restore is stored in a separate pending file, blocks shortcut/artwork changes and is retried on the next Install / Update. Uninstall waits for Steam without a time limit and restores only the four OVLS-owned shortcut fields and four artwork files from that baseline, reporting every conflict or unrestored element. For a legacy installation with no baseline, it builds a temporary baseline from the oldest suitable timestamped backup (same user, appid and prefix, no OVLS marker) and runs the same restore logic; it never writes a new permanent baseline.
+Integration into an existing Steam non-Steam shortcut: a minimal binary VDF reader/writer preserves unknown fields and trailing bytes, targets one record by the appid of the selected prefix (or the saved `steam_shortcut_appid`), writes a backup and atomically replaces `shortcuts.vdf`. Install / Update first waits up to five minutes for Steam; a timeout cancels the whole operation before components change. Before the first integration an immutable baseline is saved; a failed restore is stored in a separate pending file, blocks shortcut/artwork changes and is retried on the next Install / Update. Uninstall waits up to five minutes for Steam to close and restores only the four OVLS-owned shortcut fields and four artwork files from that baseline, reporting every conflict or unrestored element. If Steam is still running after the timeout, uninstall is blocked before components are removed. For a legacy installation with no baseline, it builds a temporary baseline from the oldest suitable timestamped backup (same user, appid and prefix, no OVLS marker) and runs the same restore logic; it never writes a new permanent baseline.
+
+### `heroic.py`
+Read-only discovery of Heroic Games Launcher: detects native (`~/.config/heroic`) and Flatpak (`~/.var/app/com.heroicgameslauncher.hgl/config/heroic`) installations, reads GOG, Epic/Legendary, Amazon/Nile and sideload games and their `GamesConfig` Wine prefixes/versions. It provides Heroic status for diagnostics, discovers Heroic Vortex prefixes for prefix selection, and resolves the Heroic-configured Proton runner for those prefixes. It never modifies Heroic.
+
+### `heroic_discovery.py`
+Builds a read-only Heroic discovery snapshot (`heroic-discovery.json`) for the Vortex Extension. It collects supported GOG/Legendary candidates from Heroic configs, validates install paths and Heroic IDs, maps Linux install paths to `Z:\...` through the selected prefix `dosdevices/z:`, writes the snapshot atomically with semantic dedup, and exposes snapshot install/verify/remove helpers used by extension lifecycle and launcher refresh. It never modifies Heroic, Vortex state, Steam, or Proton.
+
+### `heroic_shortcuts.py`
+Integration into an existing Heroic sideload Vortex entry: updates only the matching sideload entry's managed fields (executable, title, OVLS artwork), preserves unknown JSON and other entries, waits for Heroic to close before writes, stores an immutable baseline, and restores OVLS-managed fields on uninstall without overwriting user changes made after integration. No new Heroic entry is created.
+
+### `state_v2.py`
+Read-only parser of Vortex's `state.v2` in the prefix: discovers games, mods folders, mod downloads folder and game paths used by Manager's "Paths & Folders" actions. It never writes Vortex state or settings.
+
+### `tempfiles.py`
+Helpers for creating and cleaning up OVLS-owned temporary directories and files (staging directories, atomic-write leftovers, diagnostic probes) under the install root and system temp directory.
 
 ### `updater.py`
 GitHub Releases update support for Manager: checks the public `Dimonchik-UA/Vortex-Linux-Support` repository for releases, obtains and verifies the published `SHA256SUMS` for the installer archive, and caches update-check results in the XDG state directory (`$XDG_STATE_HOME/ovls/update-check.json`, with a TTL). Manager uses it to check for updates and to obtain the validated release information needed for an update; the installation itself is performed by `package.install()` called from `manager.py`, not by `updater.py`.
@@ -78,7 +96,7 @@ GitHub Releases update support for Manager: checks the public `Dimonchik-UA/Vort
 Extension manifest: id (`ovls-json-ipc-v2`, retained as the installed plugin identifier for compatibility), name, version, description.
 
 ### `index.js`
-Extension logic: initializes the extension, detects the deployment-failure notification and offers/applies the staging-folder fix through the Vortex API. File-based JSON IPC was removed in OVLS 0.4.0.
+Extension logic: initializes the extension, detects the deployment-failure notification and offers/applies the staging-folder fix through the Vortex API. It also applies Heroic discovery snapshots via `heroicDiscovery.js`: exact GOG/Epic ID match, `requiredFiles`/`pathSetManually`/already-discovered guards, `ADD_DISCOVERED_GAME` dispatch only, bounded skip logging (max 5 detailed + 1 aggregate per apply, 160-char limit, dedup across retries), and retry on `no_known_games`/`no_match` using existing watcher + bounded 30×2s interval. End-to-end runtime validation with a real Heroic-installed Epic Games or GOG title has not yet been completed. File-based JSON IPC was removed in OVLS 0.4.0.
 
 ## Installer Components
 
@@ -114,7 +132,13 @@ OVLS Installer/
 └── ovls/
     ├── *.py          (Python source files)
     ├── assets/
-    │   └── ovls.png
+    │   ├── ovls.png
+    │   ├── ovls-manager.png
+    │   └── steam-artwork/
+    │       ├── library_grid_600x900.png
+    │       ├── library_header_920x430.png
+    │       ├── library_hero_3840x1240.png
+    │       └── shortcut_icon_original_256x256.png
     └── extension/
         ├── index.js
         └── info.json

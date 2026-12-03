@@ -1,0 +1,14 @@
+{
+  "epicapp1": {
+    "app_name": "epicapp1",
+    "title": "Epic Test Game",
+    "install_path": "/home/deck/Games/Heroic/Epic Game",
+    "executable": "game.exe",
+    "platform": "Windows"
+  },
+  "epicapp2": {
+    "app_name": "epicapp2",
+    "title": "Epic No Path",
+    "install_path": ""
+  }
+}

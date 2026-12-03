@@ -1,0 +1,10 @@
+{
+  "installed": [
+    {
+      "appName": "nileapp1",
+      "title": "Nile Test Game",
+      "install_path": "/home/deck/Games/Heroic/Nile Game",
+      "platform": "windows"
+    }
+  ]
+}

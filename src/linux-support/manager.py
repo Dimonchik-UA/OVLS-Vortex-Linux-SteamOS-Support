@@ -321,7 +321,8 @@ def action_install(prefix=None):
     if info["running_vortex"]:
         launcher.show_message("Vortex is running. Close it and try again.")
         return
-    setup_ui.warn_steam_running()
+    setup_ui.warn_steam_running(prefix)
+    setup_ui.warn_heroic_running(prefix)
 
     # If a verified GitHub release update is available, offer it through the
     # existing Install / Update action. Refusal/unknown/unavailable keeps the
@@ -403,6 +404,8 @@ def action_install(prefix=None):
 
     steam = result.get("steam_shortcut") or {}
     steam_artwork = steam.get("artwork") or {}
+    heroic_shortcut = result.get("heroic_shortcut") or {}
+    heroic_prefix = result.get("prefix_kind") == "heroic" or package._is_heroic_vortex_prefix(prefix)
     lines = [
         title,
         "",
@@ -410,27 +413,46 @@ def action_install(prefix=None):
         f"NXM: {(result.get('nxm_handler') or {}).get('status', 'unknown')}",
         f"Shortcuts: {shortcuts.get('status', 'unknown')}",
         f"Installed copy: {(result.get('copy') or {}).get('app', 'unknown')}",
-        f"Steam shortcut: {steam.get('status', 'unknown')}",
-        f"Steam artwork: {steam_artwork.get('status', 'unknown')}",
     ]
+    if heroic_prefix:
+        lines.append(f"Heroic shortcut: {heroic_shortcut.get('status', 'unknown')}")
+    else:
+        lines.append(f"Steam shortcut: {steam.get('status', 'unknown')}")
+        lines.append(f"Steam artwork: {steam_artwork.get('status', 'unknown')}")
     notes = _shortcut_notes(shortcuts)
-    if steam.get("reason"):
-        notes.append(f"Steam shortcut: {steam['reason']}")
-    if steam_artwork.get("reason"):
-        notes.append(f"Steam artwork: {steam_artwork['reason']}")
-    if steam.get("baseline"):
-        notes.append(f"Steam baseline: {steam['baseline'].get('status', 'unknown')}")
-    if steam.get("pending"):
-        notes.append(f"Steam restore pending: {steam['pending'].get('reason', 'unknown')}")
-    if notes:
-        lines.extend(["", *notes])
+    benign_reasons = {"not_applicable", "already_integrated"}
+    if heroic_prefix:
+        if heroic_shortcut.get("reason") and heroic_shortcut.get("reason") not in benign_reasons:
+            notes.append(f"Heroic shortcut: {heroic_shortcut['reason']}")
+    else:
+        if steam.get("reason") and steam.get("reason") not in benign_reasons:
+            notes.append(f"Steam shortcut: {steam['reason']}")
+        if steam_artwork.get("reason") and steam_artwork.get("reason") not in benign_reasons:
+            notes.append(f"Steam artwork: {steam_artwork['reason']}")
+        if steam.get("baseline"):
+            notes.append(f"Steam baseline: {steam['baseline'].get('status', 'unknown')}")
+        if steam.get("pending"):
+            notes.append(f"Steam restore pending: {steam['pending'].get('reason', 'unknown')}")
+    filtered_notes = []
+    seen = set()
+    for n in notes:
+        if n not in seen:
+            filtered_notes.append(n)
+            seen.add(n)
+    if filtered_notes:
+        lines.extend(["", *filtered_notes])
     if cache_warning:
         lines.extend(["", cache_warning])
+    steam_ok = steam.get("status") == "ok" or heroic_prefix
+    steam_artwork_ok = steam_artwork.get("status") == "ok" or heroic_prefix
+    heroic_ok = (heroic_shortcut.get("status") != "attention_required") or (not heroic_prefix)
     if (
         extension_ok
         and result.get("status") == "ok"
         and shortcuts.get("status") == "ok"
-        and steam.get("status") == "ok"
+        and steam_ok
+        and steam_artwork_ok
+        and heroic_ok
     ):
         launcher.show_info("\n".join(lines))
     else:
@@ -450,24 +472,37 @@ def action_verify():
         launcher.show_message(f"Verification failed:\n{exc}")
         return
     ok = result["status"] == "ok"
+    heroic_prefix = result.get("prefix_kind") == "heroic" or package._is_heroic_vortex_prefix(prefix)
+    proton_label = steam.proton_display_name(steam.selected_proton_name(prefix))
+    if heroic_prefix:
+        try:
+            import heroic as _heroic
+            info = _heroic.vortex_prefix_info(prefix)
+            runners = (info or {}).get("runners") or []
+            if runners:
+                proton_label = runners[0]
+        except Exception:
+            pass
     lines = [
         "Verification completed: " + ("OK" if ok else "needs attention"),
         "",
         f"Prefix: {result.get('prefix') or prefix}",
-        f"Proton: {steam.proton_display_name(steam.selected_proton_name(prefix))}",
+        f"Proton: {proton_label}",
         f"OVLS version: {updater.current_local_version() or 'unknown'}",
         f"Code copy: {result['copy']['status']}",
         f"Shortcuts: {result['shortcuts']['status']}",
-        f"Steam shortcut: {(result.get('steam_shortcut') or {}).get('status', 'unknown')}",
-        f"Steam artwork: {(((result.get('steam_shortcut') or {}).get('artwork') or {}).get('status', 'unknown'))}",
     ]
+    if heroic_prefix:
+        lines.append(f"Heroic shortcut: {(result.get('heroic_shortcut') or {}).get('status', 'unknown')}")
+    else:
+        lines.append(f"Steam shortcut: {(result.get('steam_shortcut') or {}).get('status', 'unknown')}")
+        lines.append(f"Steam artwork: {(((result.get('steam_shortcut') or {}).get('artwork') or {}).get('status', 'unknown'))}")
     installed = result.get("installation")
     if installed:
         lines.extend(
             [
                 f"Extension: {installed['extension']['status']}",
                 f"Vortex uninstall key: {installed['vortex_registry']['status']}",
-                f"Steam library: {'ok' if installed['steam_library']['config_present'] else 'missing'}",
                 f"NXM handler: {installed['nxm_handler']['status']}",
             ]
         )
@@ -476,13 +511,20 @@ def action_verify():
     for key, item in result["shortcuts"]["files"].items():
         if item["status"] != "ok":
             lines.append(f"  {key}: {item['status']} — {item['path']}")
-    steam_info = result.get("steam_shortcut") or {}
-    steam_reason = steam_info.get("reason")
-    if steam_reason:
-        lines.append(f"Steam shortcut reason: {steam_reason}")
-    artwork_reason = (steam_info.get("artwork") or {}).get("reason")
-    if artwork_reason:
-        lines.append(f"Steam artwork reason: {artwork_reason}")
+    benign_reasons = {"not_applicable", "already_integrated"}
+    if heroic_prefix:
+        heroic_info = result.get("heroic_shortcut") or {}
+        heroic_reason = heroic_info.get("reason")
+        if heroic_reason and heroic_reason not in benign_reasons:
+            lines.append(f"Heroic shortcut reason: {heroic_reason}")
+    else:
+        steam_info = result.get("steam_shortcut") or {}
+        steam_reason = steam_info.get("reason")
+        if steam_reason and steam_reason not in benign_reasons:
+            lines.append(f"Steam shortcut reason: {steam_reason}")
+        artwork_reason = (steam_info.get("artwork") or {}).get("reason")
+        if artwork_reason and artwork_reason not in benign_reasons:
+            lines.append(f"Steam artwork reason: {artwork_reason}")
     text = "\n".join(lines)
     if ok:
         launcher.show_info(text)
@@ -513,20 +555,32 @@ def action_uninstall():
     shortcuts = result.get("shortcuts") or {}
     installation = result.get("installation") or {}
     nxm = installation.get("nxm_handler") or {}
+    heroic_prefix = result.get("prefix_kind") == "heroic" or package._is_heroic_vortex_prefix(prefix)
     steam_restore = result.get("steam_restore") or {}
+    heroic_restore = result.get("heroic_restore") or {}
     lines = [
         "Components removed.",
         "",
         f"Extension: {(installation.get('extension') or {}).get('status', 'unknown')}",
         f"NXM: {nxm.get('status', 'unknown')}",
         f"Shortcut files removed: {len(shortcuts.get('removed', []))}",
-        f"Steam shortcut restore: {steam_restore.get('status', 'unknown')}",
-        f"NXM portal: {nxm.get('portal', 'not_applicable')}",
     ]
-    if result.get("steam_restore_message"):
-        lines.append(result["steam_restore_message"])
-    for item in steam_restore.get("unrestored") or []:
-        lines.append(f"  Not restored: {item.get('element')} — {item.get('reason')}")
+    if heroic_prefix:
+        lines.append(f"Heroic shortcut restore: {heroic_restore.get('status', 'unknown')}")
+    else:
+        lines.append(f"Steam shortcut restore: {steam_restore.get('status', 'unknown')}")
+    lines.append(f"NXM portal: {nxm.get('portal', 'not_applicable')}")
+    restore_problem = False
+    if heroic_prefix:
+        for item in heroic_restore.get("unrestored") or []:
+            lines.append(f"  Not restored: {item.get('element', 'heroic')} — {item.get('reason')}")
+        restore_problem = bool(heroic_restore.get("unrestored"))
+    else:
+        if result.get("steam_restore_message"):
+            lines.append(result["steam_restore_message"])
+        for item in steam_restore.get("unrestored") or []:
+            lines.append(f"  Not restored: {item.get('element')} — {item.get('reason')}")
+        restore_problem = bool(steam_restore.get("unrestored") or result.get("steam_restore_message"))
     lines.extend(
         [
             "",
@@ -537,11 +591,7 @@ def action_uninstall():
             "bash install.sh install",
         ]
     )
-    show = (
-        launcher.show_message
-        if steam_restore.get("unrestored") or result.get("steam_restore_message")
-        else launcher.show_info
-    )
+    show = launcher.show_message if restore_problem else launcher.show_info
     show("\n".join(lines))
     return True
 

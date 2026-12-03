@@ -254,7 +254,7 @@ def prefix_display_label(prefix, steam_root=None):
     root = steam_root or find_steam_root()
     proton = proton_display_name(selected_proton_name(prefix, root))
     location = prefix_location(prefix, root)
-    return f"{proton} — {location}"
+    return f"Steam ({proton}) — {location}"
 def _config_info_proton_name(prefix, root):
     """Read the Proton tool Steam recorded in compatdata/<appid>/config_info.
 

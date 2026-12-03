@@ -19,9 +19,10 @@ This checks:
 - **Extension**: the Vortex Extension is installed in your prefix
 - **Vortex uninstall key**: the Vortex uninstall key in the prefix is present and correct
 - **NXM handler**: the `nxm://` protocol handler is registered correctly
-- **Steam non-Steam shortcut**: whether the existing Vortex shortcut was integrated; `skipped` means no matching shortcut was found, `attention_required` means the file could not be integrated or a previous restore is still pending. A running Steam is handled before Install / Update: waiting too long cancels the whole operation.
-- **Steam Library artwork**: whether the four appid-prefixed PNGs are present in that Steam user's `config/grid/`; reported as `skipped` when no matching shortcut exists or `attention_required` when a write fails or a restore is pending
-- **Steam library**: shown in OVLS Manager only; the installer's Verify does not show this line
+- **Steam non-Steam shortcut**: for Steam prefixes, whether the existing Vortex shortcut was integrated; `skipped` means no matching shortcut was found, `attention_required` means the file could not be integrated or a previous restore is still pending. A running Steam is handled before Install / Update: waiting too long cancels the whole operation.
+- **Steam Library artwork**: for Steam prefixes, whether the four appid-prefixed PNGs are present in that Steam user's `config/grid/`; reported as `skipped` when no matching shortcut exists or `attention_required` when a write fails or a restore is pending
+- **Heroic sideload shortcut**: for Heroic prefixes, whether the existing Heroic Vortex sideload entry is integrated; reported as not applicable for Steam prefixes
+- **Steam library**: checked by verification and included in command-line JSON (`installation.steam_library`); not shown as a separate line in the graphical installer or OVLS Manager
 
 For most problems, run **Install / Update** from OVLS Manager or `bash install.sh update` to repair the installation. This is **not** guaranteed for the Extension `host.json` states described below.
 

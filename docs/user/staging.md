@@ -30,6 +30,10 @@ The Extension selects the longest matching anchor for the game path, with a stri
 
 `verify` reports the number of damaged saved entries as `host_map_issues`. A valid entry must have `modsRoot` equal to `<anchor>\Vortex Mods`; entries with a different path are counted as damaged and are not reused. Install / Update repairs the map only when it can be rebuilt from the available Steam libraries; a damaged v2 map is never silently written back as v1. If the Steam root is unavailable but the installed v2 map is fully valid, the map is reused byte-for-byte and `verify` stays OK. If rebuilding is impossible because the map is damaged, the state is `host_map_unrepairable` and the installed file is left unchanged (see [Diagnostics](diagnostics.md)).
 
+## Heroic game volumes
+
+Heroic game install directories are not auto-added to `host.json` volumes by OVLS. Heroic itself can work with Linux paths and handle staging on the same volume; when Vortex reports a deployment problem for such a game, OVLS uses the same staging-fix flow and host volume map as for other Linux-mounted game locations.
+
 ## Limitations
 
 - OVLS does not move an existing non-empty staging folder. The move is offered only when Vortex reports the `test-valid-activator` deployment failure, staging is empty, and `host.json` provides a valid target; there is no manual trigger for this button.

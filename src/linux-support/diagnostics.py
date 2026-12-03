@@ -33,4 +33,10 @@ def collect_all(steam_root=None, prefix_path=None):
         result["case_sensitivity"] = filesystem.check_case_sensitivity(steam_root)
         result["hardlink"] = filesystem.check_hardlink(steam_root)
 
+    try:
+        import heroic
+        result["heroic"] = heroic.heroic_status()
+    except Exception as exc:
+        result["heroic"] = {"found": False, "errors": [str(exc)]}
+
     return result

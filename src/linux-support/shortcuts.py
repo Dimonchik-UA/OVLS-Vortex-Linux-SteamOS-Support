@@ -410,22 +410,22 @@ def status(applications=None, desktop_path=None):
     apps = applications_dir(applications)
     on_desktop = desktop_dir(desktop_path)
     expected = {
-        "shortcut_vortex_menu": (apps / VORTEX_DESKTOP, MARKER),
-        "shortcut_manager_menu": (apps / MANAGER_DESKTOP, MARKER),
-        "shortcut_vortex_desktop": (on_desktop / VORTEX_DESKTOP, MARKER),
-        "wrapper_vortex": (bin_dir() / VORTEX_WRAPPER, OWNER_LINE),
-        "wrapper_manager": (bin_dir() / MANAGER_WRAPPER, OWNER_LINE),
-        "installed_code": (ovls_py(), None),
+        "shortcut_vortex_menu": (apps / VORTEX_DESKTOP, MARKER, "Vortex (menu shortcut)"),
+        "shortcut_manager_menu": (apps / MANAGER_DESKTOP, MARKER, "OVLS Manager (menu shortcut)"),
+        "shortcut_vortex_desktop": (on_desktop / VORTEX_DESKTOP, MARKER, "Vortex (desktop shortcut)"),
+        "wrapper_vortex": (bin_dir() / VORTEX_WRAPPER, OWNER_LINE, "Vortex launcher wrapper"),
+        "wrapper_manager": (bin_dir() / MANAGER_WRAPPER, OWNER_LINE, "OVLS Manager wrapper"),
+        "installed_code": (ovls_py(), None, "Installed code entry point"),
     }
     files = {}
-    for key, (path, marker) in expected.items():
+    for key, (path, marker, label) in expected.items():
         if not path.is_file():
             state = "missing"
         elif marker and not _has_marker(path, marker):
             state = "not_owned"
         else:
             state = "ok"
-        files[key] = {"path": str(path), "status": state}
+        files[key] = {"path": str(path), "status": state, "label": label}
     files["icon_vortex"] = icon_status()
     files["icon_manager"] = manager_icon_status()
     ok = all(item["status"] == "ok" for item in files.values())

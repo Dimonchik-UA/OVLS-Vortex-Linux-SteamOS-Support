@@ -31,6 +31,20 @@ import installer  # noqa: E402
 
 SOURCE = PROJECT / "src" / "extension"
 HARNESS = HERE / "staging_fix_harness.js"
+HEROIC_HARNESS = HERE / "heroic_discovery_harness.js"
+
+
+def _find_node():
+    node = shutil.which("node")
+    if node:
+        return node
+    nvm = Path.home() / ".nvm" / "versions" / "node"
+    if nvm.is_dir():
+        candidates = sorted(nvm.glob("*/bin/node"))
+        if candidates:
+            return str(candidates[-1])
+    return None
+
 
 
 class HostConfigTest(unittest.TestCase):
@@ -210,7 +224,7 @@ class ExtensionHostFileTest(HostConfigTest):
     def test_directory_host_with_z_is_invalid_without_partial_update(self):
         extension_installer.install_extension(SOURCE, str(self.prefix), home=self.home)
         before = {
-            name: (self.target / name).read_bytes() for name in ("info.json", "index.js")
+            name: (self.target / name).read_bytes() for name in extension_installer.MANAGED_FILES
         }
         host = self.target / "host.json"
         host.unlink()
@@ -738,7 +752,7 @@ class HostVolumesTest(ExtensionHostFileTest):
         self.assertEqual(fresh, installed)
 
     def test_generated_host_is_read_by_extension(self):
-        node = shutil.which("node")
+        node = _find_node()
         if node is None:
             self.skipTest("node is not available")
         host_file = self.root / "host-generated.json"
@@ -755,7 +769,7 @@ class HostVolumesTest(ExtensionHostFileTest):
 
 class StagingFixHarnessTest(unittest.TestCase):
     def test_extension_staging_fix_harness(self):
-        node = shutil.which("node")
+        node = _find_node()
         if node is None:
             self.skipTest("node is not available")
         result = subprocess.run(
@@ -763,6 +777,18 @@ class StagingFixHarnessTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("STAGING_FIX_HARNESS_OK", result.stdout)
+
+
+class HeroicDiscoveryHarnessTest(unittest.TestCase):
+    def test_extension_heroic_discovery_harness(self):
+        node = _find_node()
+        if node is None:
+            self.skipTest("node is not available")
+        result = subprocess.run(
+            [node, str(HEROIC_HARNESS)], capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+        self.assertIn("HEROIC_DISCOVERY_HARNESS_OK", result.stdout)
 
 
 if __name__ == "__main__":

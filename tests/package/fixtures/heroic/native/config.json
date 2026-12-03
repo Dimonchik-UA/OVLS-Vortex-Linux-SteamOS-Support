@@ -1,0 +1,12 @@
+{
+  "defaultSettings": {
+    "defaultInstallPath": "/home/deck/Games/Heroic",
+    "defaultWinePrefix": "/home/deck/Games/Heroic/Prefixes",
+    "wineVersion": {
+      "bin": "/usr/bin/wine",
+      "name": "Wine - system",
+      "type": "wine"
+    }
+  },
+  "version": "v2"
+}

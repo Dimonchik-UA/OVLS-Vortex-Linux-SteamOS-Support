@@ -1,0 +1,16 @@
+{
+  "games": [
+    {
+      "app_name": "sideapp1",
+      "title": "Sideload Test Game",
+      "install": { "platform": "Windows" },
+      "folder_name": "Sideload Game"
+    },
+    {
+      "app_name": "sideapp2",
+      "title": "Sideload Abs",
+      "install": { "platform": "Windows" },
+      "folder_name": "/opt/sideload/AbsGame"
+    }
+  ]
+}

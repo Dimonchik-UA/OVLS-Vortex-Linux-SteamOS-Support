@@ -44,6 +44,7 @@ import layout
 import proton
 import shortcuts
 import steam
+import heroic_shortcuts
 import steam_shortcuts
 import tempfiles
 import updater
@@ -191,6 +192,12 @@ def detect_prefix_candidates(explicit=None, include_generic=True):
     steam_root = steam.find_steam_root()
     if steam_root and include_generic:
         candidates.extend(steam.find_vortex_prefixes(steam_root))
+    if include_generic:
+        try:
+            import heroic
+            candidates.extend(heroic.find_vortex_prefixes())
+        except Exception:
+            pass
     found = []
     seen = set()
     for candidate in candidates:
@@ -888,6 +895,75 @@ def _remove_log_files(directory, base):
     return removed
 
 
+def _remove_pending_nxm_files():
+    """Remove OVLS pending NXM handoff files from Vortex userData dirs.
+
+    These files are written by the NXM handler for the running-Vortex extension
+    handoff. They are overwritten on each use (no accumulation) but should be
+    removed on uninstall.
+    """
+    removed = []
+    candidates = set()
+    pending_name = "ovls-pending-nxm.json"
+    pending_rel = Path("pfx") / "drive_c" / "users"
+    # Common Steam compatdata and Heroic prefix locations (fallback).
+    roots = [
+        Path.home() / ".local" / "share" / "Steam" / "steamapps" / "compatdata",
+        Path.home() / ".steam" / "steam" / "steamapps" / "compatdata",
+        Path.home() / "Games" / "Heroic" / "Prefixes",
+    ]
+
+    def _collect_from_prefix(prefix_path):
+        try:
+            users_dir = Path(prefix_path).expanduser() / pending_rel
+        except Exception:
+            return
+        if not users_dir.is_dir() or users_dir.is_symlink():
+            return
+        try:
+            for user_dir in users_dir.iterdir():
+                if not user_dir.is_dir() or user_dir.is_symlink():
+                    continue
+                candidate = user_dir / "AppData" / "Roaming" / "Vortex" / pending_name
+                candidates.add(candidate)
+        except OSError:
+            return
+
+    # Best-effort Heroic discovery for custom winePrefix locations.
+    try:
+        import heroic as _heroic
+        for prefix in _heroic.find_vortex_prefixes():
+            _collect_from_prefix(prefix)
+    except Exception:
+        pass
+
+    for root in roots:
+        if not root.is_dir() or root.is_symlink():
+            continue
+        try:
+            for p in root.glob(f"*/pfx/drive_c/users/*/AppData/Roaming/Vortex/{pending_name}"):
+                candidates.add(p)
+        except OSError:
+            pass
+
+    for p in sorted(candidates, key=lambda x: str(x)):
+        try:
+            name = p.name
+        except Exception:
+            continue
+        if name != pending_name:
+            continue
+        # Strict safety: exact file, no symlink, no directory, no recursive delete.
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            p.unlink()
+            removed.append(str(p))
+        except OSError:
+            pass
+    return removed
+
+
 def remove_user_logs():
     """Delete OVLS launch/NXM logs and their rotations outside the code copy.
 
@@ -899,6 +975,8 @@ def remove_user_logs():
     data_dir = desktop.data_home() / APP_DIR
     removed += _remove_log_files(state_dir, "launch.log")
     removed += _remove_log_files(data_dir, "nxm.log")
+    removed += _remove_log_files(data_dir, "nxm-direct.log")
+    removed += _remove_pending_nxm_files()
     for directory in (state_dir, data_dir):
         try:
             directory.rmdir()
@@ -1087,6 +1165,17 @@ def _remove_registry_backups(prefix):
     return removed
 
 
+def _is_heroic_vortex_prefix(prefix):
+    """True when prefix is a Heroic-managed Vortex prefix."""
+    if not prefix:
+        return False
+    try:
+        import heroic
+        return heroic.vortex_prefix_info(prefix) is not None
+    except Exception:
+        return False
+
+
 def _steam_cancel_result(target_prefix):
     """Operation cancelled before any component changed."""
     return {
@@ -1098,6 +1187,7 @@ def _steam_cancel_result(target_prefix):
             "nothing was installed or changed."
         ),
         "prefix": str(target_prefix) if target_prefix else None,
+        "prefix_kind": "steam",
         "copy": {"status": "skipped"},
         "installation": {"status": "skipped", "extension": {"status": "skipped"}},
         "nxm_handler": {"status": "skipped"},
@@ -1106,6 +1196,38 @@ def _steam_cancel_result(target_prefix):
             "status": "skipped",
             "reason": "steam_running",
             "artwork": {"status": "skipped", "reason": "steam_running"},
+        },
+        "heroic_shortcut": {"status": "skipped", "reason": "not_applicable", "app_name": None},
+    }
+
+
+def _heroic_cancel_result(target_prefix, reason="heroic_running_timeout"):
+    """Operation cancelled before any component changed."""
+    message = (
+        "Heroic was still open after "
+        f"{heroic_shortcuts.HEROIC_WAIT_SECONDS} seconds; "
+        "nothing was installed or changed."
+    )
+    if reason == "heroic_state_unknown":
+        message = (
+            "Heroic running state could not be determined safely; "
+            "nothing was installed or changed."
+        )
+    return {
+        "status": "cancelled",
+        "reason": reason,
+        "message": message,
+        "prefix": str(target_prefix) if target_prefix else None,
+        "prefix_kind": "heroic",
+        "copy": {"status": "skipped"},
+        "installation": {"status": "skipped", "extension": {"status": "skipped"}},
+        "nxm_handler": {"status": "skipped"},
+        "shortcuts": {"status": "skipped"},
+        "steam_shortcut": {"status": "skipped", "reason": "not_applicable", "appid": None},
+        "heroic_shortcut": {
+            "status": "skipped",
+            "reason": reason,
+            "app_name": None,
         },
     }
 
@@ -1128,8 +1250,17 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
     if target_prefix is None:
         raise ValueError(prefix_search_message(prefix))
 
-    if not dry_run and not steam_shortcuts.wait_until_closed():
+    heroic_prefix = _is_heroic_vortex_prefix(target_prefix)
+    steam_wait = not heroic_prefix
+    if not dry_run and steam_wait and not steam_shortcuts.wait_until_closed():
         return _steam_cancel_result(target_prefix)
+    if not dry_run and heroic_prefix:
+        try:
+            heroic_closed = heroic_shortcuts.wait_until_closed()
+        except RuntimeError as exc:
+            return _heroic_cancel_result(target_prefix, reason=str(exc) or "heroic_state_unknown")
+        if not heroic_closed:
+            return _heroic_cancel_result(target_prefix)
 
     stamp = _stamp()
     if same:
@@ -1172,32 +1303,43 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             dry_run=True,
             ovls_py=str(installed_entry_point() if same else (root / OVLS_PY)),
         )
-        try:
-            steam_shortcut = steam_shortcuts.integrate(
-                target_prefix,
-                saved_appid=load_steam_shortcut_appid(),
-                stamp=stamp,
-                dry_run=True,
-                wait=False,
-            )
-        except Exception as exc:
-            steam_shortcut = {
-                "status": "attention_required",
-                "reason": str(exc),
-                "appid": None,
-                "path": None,
-                "backup": None,
-                "changed": False,
-            }
+        if heroic_prefix:
+            steam_shortcut = {"status": "skipped", "reason": "not_applicable", "appid": None}
+            try:
+                heroic_shortcut = heroic_shortcuts.integrate(
+                    target_prefix, stamp=stamp, dry_run=True, wait=False,
+                )
+            except Exception as exc:
+                heroic_shortcut = {
+                    "status": "attention_required", "reason": str(exc),
+                    "app_name": None, "changed": False,
+                }
+        else:
+            try:
+                steam_shortcut = steam_shortcuts.integrate(
+                    target_prefix,
+                    saved_appid=load_steam_shortcut_appid(),
+                    stamp=stamp,
+                    dry_run=True,
+                    wait=False,
+                )
+            except Exception as exc:
+                steam_shortcut = {
+                    "status": "attention_required", "reason": str(exc),
+                    "appid": None, "path": None, "backup": None, "changed": False,
+                }
+            heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
         return {
             "status": install_result.get("status", "ok"),
             "dry_run": True,
             "prefix": str(target_prefix),
+            "prefix_kind": "heroic" if heroic_prefix else "steam",
             "copy": copy_result,
             "installation": install_result,
             "nxm_handler": handler,
             "shortcuts": shortcuts.install(dry_run=True),
             "steam_shortcut": steam_shortcut,
+            "heroic_shortcut": heroic_shortcut,
         }
 
     if not dry_run:
@@ -1246,30 +1388,42 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             "skipped": [],
             "shortcuts": [],
         }
-    try:
-        steam_shortcut = steam_shortcuts.integrate(
-            target_prefix,
-            saved_appid=load_steam_shortcut_appid(),
-            stamp=stamp,
-        )
-    except Exception as exc:
-        steam_shortcut = {
-            "status": "attention_required",
-            "reason": str(exc),
-            "appid": None,
-            "path": None,
-            "backup": None,
-            "changed": False,
-        }
+    if heroic_prefix:
+        steam_shortcut = {"status": "skipped", "reason": "not_applicable", "appid": None}
+        try:
+            heroic_shortcut = heroic_shortcuts.integrate(
+                target_prefix, stamp=stamp, wait=True,
+            )
+        except Exception as exc:
+            heroic_shortcut = {
+                "status": "attention_required", "reason": str(exc),
+                "app_name": None, "changed": False,
+            }
+    else:
+        try:
+            steam_shortcut = steam_shortcuts.integrate(
+                target_prefix,
+                saved_appid=load_steam_shortcut_appid(),
+                stamp=stamp,
+                wait=True,
+            )
+        except Exception as exc:
+            steam_shortcut = {
+                "status": "attention_required", "reason": str(exc),
+                "appid": None, "path": None, "backup": None, "changed": False,
+            }
+        heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
     save_prefix(target_prefix, steam_shortcut_appid=steam_shortcut.get("appid"))
     return {
         "status": install_result.get("status", "ok"),
         "prefix": str(target_prefix),
+        "prefix_kind": "heroic" if heroic_prefix else "steam",
         "copy": copy_result,
         "installation": install_result,
         "nxm_handler": handler,
         "shortcuts": shortcut_result,
         "steam_shortcut": steam_shortcut,
+        "heroic_shortcut": heroic_shortcut,
     }
 
 
@@ -1277,17 +1431,27 @@ def verify(prefix=None):
     target_prefix = detect_prefix(prefix)
     copy_state = manifest_status()
     shortcut_state = shortcuts.status()
-    try:
-        steam_shortcut_state = steam_shortcuts.status(
-            target_prefix, saved_appid=load_steam_shortcut_appid()
-        )
-    except Exception as exc:
-        steam_shortcut_state = {
-            "status": "attention_required",
-            "reason": str(exc),
-            "appid": None,
-            "path": None,
-        }
+    heroic_prefix = _is_heroic_vortex_prefix(target_prefix) if target_prefix else False
+    prefix_kind = "heroic" if heroic_prefix else "steam"
+
+    if heroic_prefix:
+        steam_shortcut_state = {"status": "skipped", "reason": "not_applicable", "appid": None}
+        try:
+            heroic_shortcut_state = heroic_shortcuts.status(target_prefix)
+        except Exception as exc:
+            heroic_shortcut_state = {"status": "attention_required", "reason": str(exc), "app_name": None}
+    else:
+        try:
+            steam_shortcut_state = steam_shortcuts.status(
+                target_prefix, saved_appid=load_steam_shortcut_appid()
+            )
+        except Exception as exc:
+            steam_shortcut_state = {
+                "status": "attention_required", "reason": str(exc),
+                "appid": None, "path": None,
+            }
+        heroic_shortcut_state = {"status": "skipped", "reason": "not_applicable", "app_name": None}
+
     wrapper = desktop._wrapper_path()
     wrapper_text = _read_text(wrapper) or ""
     autonomous = str(installed_entry_point()) in wrapper_text
@@ -1298,9 +1462,11 @@ def verify(prefix=None):
             "reason": "prefix_not_found",
             "message": prefix_search_message(prefix),
             "prefix": None,
+            "prefix_kind": "unknown",
             "copy": copy_state,
             "shortcuts": shortcut_state,
-            "steam_shortcut": steam_shortcut_state,
+            "steam_shortcut": {"status": "skipped", "reason": "not_applicable"},
+            "heroic_shortcut": {"status": "skipped", "reason": "not_applicable"},
             "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         }
     try:
@@ -1314,24 +1480,34 @@ def verify(prefix=None):
             "status": "attention_required",
             "reason": str(exc),
             "prefix": str(target_prefix),
+            "prefix_kind": prefix_kind,
             "copy": copy_state,
             "shortcuts": shortcut_state,
             "steam_shortcut": steam_shortcut_state,
+            "heroic_shortcut": heroic_shortcut_state,
             "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         }
+
+    relevant_shortcut_ok = (
+        heroic_shortcut_state["status"] != "attention_required"
+        if heroic_prefix
+        else steam_shortcut_state["status"] != "attention_required"
+    )
     ok = (
         installed["status"] == "ok"
         and copy_state["status"] == "ok"
         and shortcut_state["status"] == "ok"
-        and steam_shortcut_state["status"] != "attention_required"
+        and relevant_shortcut_ok
         and autonomous
     )
     return {
         "status": "ok" if ok else "attention_required",
         "prefix": str(target_prefix),
+        "prefix_kind": prefix_kind,
         "copy": copy_state,
         "shortcuts": shortcut_state,
         "steam_shortcut": steam_shortcut_state,
+        "heroic_shortcut": heroic_shortcut_state,
         "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         "installation": installed,
     }
@@ -1360,34 +1536,93 @@ def uninstall(prefix=None):
             ),
             "copy_kept": True,
         }
-    try:
-        steam_restore = steam_shortcuts.restore(
-            prefix=str(target_prefix),
-            saved_appid=load_steam_shortcut_appid(),
-            timeout=None,
-        )
-    except Exception as exc:
-        steam_restore = {
-            "status": "attention_required",
-            "reason": f"restore_error: {exc}",
-            "baseline": None,
-            "restored": [],
-            "unrestored": [{"element": "steam_integration", "reason": str(exc)}],
-        }
+    heroic_prefix = _is_heroic_vortex_prefix(target_prefix)
+    prefix_kind = "heroic" if heroic_prefix else "steam"
+    if heroic_prefix:
+        steam_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
+        try:
+            heroic_restore = heroic_shortcuts.restore(
+                prefix=str(target_prefix),
+                wait=True,
+                timeout=heroic_shortcuts.HEROIC_WAIT_SECONDS,
+            )
+        except Exception as exc:
+            heroic_restore = {
+                "status": "attention_required", "reason": f"restore_error: {exc}",
+                "restored": [], "unrestored": [{"element": "heroic_integration", "reason": str(exc)}],
+            }
+    else:
+        try:
+            steam_restore = steam_shortcuts.restore(
+                prefix=str(target_prefix),
+                saved_appid=load_steam_shortcut_appid(),
+                timeout=steam_shortcuts.STEAM_WAIT_SECONDS,
+                wait=True,
+            )
+        except Exception as exc:
+            steam_restore = {
+                "status": "attention_required", "reason": f"restore_error: {exc}",
+                "baseline": None, "restored": [],
+                "unrestored": [{"element": "steam_integration", "reason": str(exc)}],
+            }
+        heroic_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
+
     steam_message = None
     if steam_restore.get("reason") == "no_baseline":
         steam_message = (
             "Original Steam shortcut/artwork state is unknown (no baseline); "
             "automatic restoration was not possible."
         )
+    unrestored = list(steam_restore.get("unrestored") or [])
+    unrestored.extend(heroic_restore.get("unrestored") or [])
+
+    active_restore = heroic_restore if heroic_prefix else steam_restore
+    active_label = "Heroic" if heroic_prefix else "Steam"
+    if active_restore.get("status") == "attention_required":
+        reason = active_restore.get("reason") or "restore_failed"
+        if reason == "heroic_running_timeout":
+            message = (
+                "Uninstallation failed: Heroic is still running. "
+                "Please close Heroic to complete OVLS removal."
+            )
+        elif reason == "steam_running":
+            message = (
+                "Uninstallation failed: Steam is still running. "
+                "Please close Steam to complete OVLS removal."
+            )
+        elif reason == "heroic_state_unknown":
+            message = (
+                "Heroic running state could not be determined safely; "
+                "nothing was removed. Resolve the issue and try uninstall again."
+            )
+        else:
+            message = (
+                f"{active_label} integration could not be restored safely; "
+                "nothing was removed. Resolve the issue and try uninstall again."
+            )
+        return {
+            "status": "blocked",
+            "reason": reason,
+            "message": message,
+            "prefix": str(target_prefix),
+            "prefix_kind": prefix_kind,
+            "steam_restore": steam_restore,
+            "steam_restore_message": steam_message,
+            "heroic_restore": heroic_restore,
+            "unrestored": unrestored,
+            "copy_kept": True,
+        }
+
     # Build the report before deleting any backup: every element that could not
     # be restored must already be listed when its recovery copy is removed.
     result = {
         "status": "ok",
         "prefix": str(target_prefix),
+        "prefix_kind": prefix_kind,
         "steam_restore": steam_restore,
         "steam_restore_message": steam_message,
-        "unrestored": list(steam_restore.get("unrestored") or []),
+        "heroic_restore": heroic_restore,
+        "unrestored": unrestored,
     }
     try:
         installed = installer.uninstall(str(target_prefix), with_desktop=True)

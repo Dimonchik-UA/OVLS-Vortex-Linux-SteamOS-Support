@@ -17,6 +17,7 @@ sys.path.insert(0, str(PROJECT / "src" / "linux-support"))
 
 import core  # noqa: E402
 import diagnostics  # noqa: E402
+import heroic  # noqa: E402
 import launcher  # noqa: E402
 import manager  # noqa: E402
 import package  # noqa: E402
@@ -324,8 +325,8 @@ class PrefixDetectionTest(unittest.TestCase):
                 "OVLS",
                 "--menu",
                 "Several Vortex prefixes were found. Choose one:",
-                str(first), "Proton not detected — Storage type unknown",
-                str(second), "Proton not detected — Storage type unknown",
+                str(first), "Steam (Proton not detected) — Storage type unknown",
+                str(second), "Steam (Proton not detected) — Storage type unknown",
             ],
         )
 
@@ -355,8 +356,8 @@ class PrefixDetectionTest(unittest.TestCase):
         self.assertEqual(
             arguments[7:],
             [
-                str(first), "Proton not detected — Storage type unknown",
-                str(second), "Proton not detected — Storage type unknown",
+                str(first), "Steam (Proton not detected) — Storage type unknown",
+                str(second), "Steam (Proton not detected) — Storage type unknown",
             ],
         )
 
@@ -614,7 +615,7 @@ class PrefixDisplayLabelTest(unittest.TestCase):
 
         self.assertEqual(
             steam.prefix_display_label(prefix),
-            "Proton 11.0 — Storage type unknown",
+            "Steam (Proton 11.0) — Storage type unknown",
         )
 
     def _record_config_info(self, prefix, tool_base, tool_name):
@@ -642,7 +643,7 @@ class PrefixDisplayLabelTest(unittest.TestCase):
         self.assertEqual(steam.selected_proton_name(prefix), "Proton 11.0")
         self.assertEqual(
             steam.prefix_display_label(prefix),
-            "Proton 11.0 — Storage type unknown",
+            "Steam (Proton 11.0) — Storage type unknown",
         )
 
     def test_explicit_mapping_still_reports_dw_proton(self):
@@ -663,7 +664,7 @@ class PrefixDisplayLabelTest(unittest.TestCase):
         self.assertEqual(steam.selected_proton_name(prefix), "DW-Proton Latest")
         self.assertEqual(
             steam.prefix_display_label(prefix),
-            "DW-Proton Latest — Storage type unknown",
+            "Steam (DW-Proton Latest) — Storage type unknown",
         )
 
     def test_unknown_proton_uses_english_placeholder(self):
@@ -672,7 +673,7 @@ class PrefixDisplayLabelTest(unittest.TestCase):
         self.assertIsNone(steam.selected_proton_name(prefix))
         self.assertEqual(
             steam.prefix_display_label(prefix),
-            "Proton not detected — Storage type unknown",
+            "Steam (Proton not detected) — Storage type unknown",
         )
 
     def test_choose_prefix_returns_selected_path_with_compact_labels(self):
@@ -694,8 +695,8 @@ class PrefixDisplayLabelTest(unittest.TestCase):
                 "OVLS",
                 "--menu",
                 "Several Vortex prefixes were found. Choose one:",
-                str(first), "Proton not detected — Storage type unknown",
-                str(second), "Proton not detected — Storage type unknown",
+                str(first), "Steam (Proton not detected) — Storage type unknown",
+                str(second), "Steam (Proton not detected) — Storage type unknown",
             ],
         )
 
@@ -727,8 +728,8 @@ class PrefixDisplayLabelTest(unittest.TestCase):
         self.assertEqual(
             arguments[7:],
             [
-                str(first), "Proton not detected — Storage type unknown",
-                str(second), "Proton not detected — Storage type unknown",
+                str(first), "Steam (Proton not detected) — Storage type unknown",
+                str(second), "Steam (Proton not detected) — Storage type unknown",
             ],
         )
 
@@ -978,3 +979,218 @@ class InspectPrefixProfileTest(unittest.TestCase):
 
         self.assertFalse(result["has_vortex"])
         self.assertIsNone(result["vortex_path"])
+
+
+class HeroicPrefixDetectionTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="ovls-heroic-prefix-", dir=str(HERE)))
+        self.home = self.root / "home"
+        self.config = self.root / "config"
+        self.home.mkdir(parents=True)
+        self.config.mkdir(parents=True)
+        self.env = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": str(self.home),
+                "XDG_CONFIG_HOME": str(self.config),
+                "XDG_DATA_HOME": str(self.root / "data"),
+                "XDG_STATE_HOME": str(self.root / "state"),
+            },
+        )
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        storage_patch = mock.patch.object(steam, "_findmnt_source", return_value="")
+        storage_patch.start()
+        self.addCleanup(storage_patch.stop)
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def _make_vortex_prefix(self, parent, name):
+        prefix = parent / name
+        (prefix / "pfx" / "drive_c" / "users" / "steamuser").mkdir(parents=True)
+        vortex = prefix / "pfx" / "drive_c" / "Program Files" / "Vortex"
+        vortex.mkdir(parents=True)
+        (vortex / "Vortex.exe").write_bytes(b"stub")
+        return prefix.resolve()
+
+    def _make_empty_prefix(self, parent, name):
+        prefix = parent / name
+        (prefix / "pfx" / "drive_c" / "users").mkdir(parents=True)
+        return prefix.resolve()
+
+    def _write_heroic_config(self, config_dir, games, default_wine_prefix=None):
+        config_dir = Path(config_dir)
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "config.json").write_text(
+            json.dumps(
+                {
+                    "defaultSettings": {
+                        "defaultInstallPath": str(self.root / "Games" / "Heroic"),
+                        "defaultWinePrefix": str(default_wine_prefix)
+                        if default_wine_prefix
+                        else str(self.root / "Games" / "Heroic" / "Prefixes"),
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        sideload_games = []
+        for game in games:
+            app_name = game["app_name"]
+            sideload_games.append(
+                {
+                    "runner": "sideload",
+                    "app_name": app_name,
+                    "title": game.get("title", app_name),
+                    "install": {"executable": "", "platform": "Windows", "is_dlc": False},
+                    "folder_name": "/tmp",
+                    "is_installed": True,
+                }
+            )
+            game_cfg_dir = config_dir / "GamesConfig"
+            game_cfg_dir.mkdir(parents=True, exist_ok=True)
+            (game_cfg_dir / f"{app_name}.json").write_text(
+                json.dumps(
+                    {
+                        app_name: {
+                            "winePrefix": str(game["wine_prefix"]),
+                            "wineVersion": game.get(
+                                "wineVersion",
+                                {"bin": "/proton", "name": "DW-Proton Latest", "type": "proton"},
+                            ),
+                        },
+                        "version": "v0",
+                        "explicit": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        sideload_dir = config_dir / "sideload_apps"
+        sideload_dir.mkdir(parents=True, exist_ok=True)
+        (sideload_dir / "library.json").write_text(
+            json.dumps({"games": sideload_games}),
+            encoding="utf-8",
+        )
+
+    def test_detects_heroic_vortex_prefix_from_config(self):
+        native = self.home / ".config" / "heroic"
+        prefix = self._make_vortex_prefix(self.root / "prefixes", "Title")
+        self._write_heroic_config(native, [{"app_name": "vtx", "title": "Vortex", "wine_prefix": prefix}])
+
+        found = heroic.find_vortex_prefixes()
+        self.assertEqual(found, [prefix])
+        self.assertEqual(package.detect_prefix_candidates(), [prefix])
+        self.assertEqual(package.detect_prefix(), prefix)
+
+    def test_heroic_empty_or_non_vortex_prefixes_not_offered(self):
+        native = self.home / ".config" / "heroic"
+        empty = self._make_empty_prefix(self.root / "prefixes", "empty")
+        no_vortex = self.root / "prefixes" / "novortex"
+        no_vortex.mkdir(parents=True)
+        self._write_heroic_config(
+            native,
+            [
+                {"app_name": "empty", "title": "Empty", "wine_prefix": empty},
+                {"app_name": "novortex", "title": "NoVortex", "wine_prefix": no_vortex},
+            ],
+        )
+
+        self.assertEqual(heroic.find_vortex_prefixes(), [])
+        self.assertEqual(package.detect_prefix_candidates(), [])
+
+    def test_detects_native_and_flatpak_heroic_prefixes(self):
+        native = self.home / ".config" / "heroic"
+        flatpak = self.home / ".var" / "app" / "com.heroicgameslauncher.hgl" / "config" / "heroic"
+        native_prefix = self._make_vortex_prefix(self.root / "prefixes", "native")
+        flatpak_prefix = self._make_vortex_prefix(self.root / "prefixes", "flatpak")
+        self._write_heroic_config(native, [{"app_name": "n1", "title": "N", "wine_prefix": native_prefix}])
+        self._write_heroic_config(flatpak, [{"app_name": "f1", "title": "F", "wine_prefix": flatpak_prefix}])
+
+        found = heroic.find_vortex_prefixes()
+        self.assertEqual(found, [native_prefix, flatpak_prefix])
+        self.assertEqual(package.detect_prefix_candidates(), [native_prefix, flatpak_prefix])
+        self.assertIsNone(package.detect_prefix())  # ambiguous
+
+    def test_heroic_prefix_deduped_with_steam(self):
+        native = self.home / ".config" / "heroic"
+        steam_compat = self.home / ".local" / "share" / "Steam" / "steamapps" / "compatdata"
+        prefix = self._make_vortex_prefix(steam_compat, "12345")
+        self._write_heroic_config(native, [{"app_name": "vtx", "title": "Vortex", "wine_prefix": prefix}])
+
+        self.assertEqual(package.detect_prefix_candidates(), [prefix])
+
+    def test_broken_heroic_config_does_not_break_detection(self):
+        native = self.home / ".config" / "heroic"
+        native.mkdir(parents=True)
+        (native / "config.json").write_text("{broken", encoding="utf-8")
+        flatpak = self.home / ".var" / "app" / "com.heroicgameslauncher.hgl" / "config" / "heroic"
+        good_prefix = self._make_vortex_prefix(self.root / "prefixes", "good")
+        self._write_heroic_config(flatpak, [{"app_name": "ok", "title": "OK", "wine_prefix": good_prefix}])
+
+        self.assertEqual(heroic.find_vortex_prefixes(), [good_prefix])
+        self.assertEqual(package.detect_prefix_candidates(), [good_prefix])
+
+    def test_choose_prefix_shows_heroic_label(self):
+        prefix = self._make_vortex_prefix(self.root / "prefixes", "heroic-vtx")
+        native = self.home / ".config" / "heroic"
+        self._write_heroic_config(
+            native,
+            [
+                {
+                    "app_name": "vtx",
+                    "title": "Vortex",
+                    "wine_prefix": prefix,
+                    "wineVersion": {"bin": "/p", "name": "DW-Proton Latest", "type": "proton"},
+                }
+            ],
+        )
+        result = mock.Mock(returncode=0, stdout=str(prefix))
+
+        with mock.patch.object(
+            setup_ui.launcher, "_dialog_tool", return_value="/usr/bin/kdialog"
+        ), mock.patch.object(setup_ui.launcher, "_run_dialog", return_value=result) as run:
+            self.assertEqual(setup_ui.choose_prefix([prefix]), prefix)
+
+        argv = run.call_args[0][1]
+        label = argv[-1]
+        self.assertIn("Heroic", label)
+        self.assertIn("DW-Proton Latest", label)
+        self.assertIn("Storage type unknown", label)
+
+    def test_steam_and_heroic_prefixes_require_user_choice(self):
+        native = self.home / ".config" / "heroic"
+        steam_compat = self.home / ".local" / "share" / "Steam" / "steamapps" / "compatdata"
+        steam_prefix = self._make_vortex_prefix(steam_compat, "111")
+        heroic_prefix = self._make_vortex_prefix(self.root / "prefixes", "heroic")
+        self._write_heroic_config(native, [{"app_name": "vtx", "title": "Vortex", "wine_prefix": heroic_prefix}])
+
+        candidates = package.detect_prefix_candidates()
+        self.assertEqual(candidates, [steam_prefix, heroic_prefix])
+        self.assertIsNone(package.detect_prefix())
+
+        result = mock.Mock(returncode=0, stdout=str(heroic_prefix))
+        with mock.patch.object(
+            setup_ui.launcher, "_dialog_tool", return_value="/usr/bin/kdialog"
+        ), mock.patch.object(setup_ui.launcher, "_run_dialog", return_value=result):
+            self.assertEqual(setup_ui.choose_prefix(candidates), heroic_prefix)
+
+    def test_heroic_prefix_uses_runner_from_heroic_config(self):
+        native = self.home / ".config" / "heroic"
+        prefix = self._make_vortex_prefix(self.root / "prefixes", "heroic-runner")
+        runner = self.root / "dw-proton" / "proton"
+        runner.parent.mkdir(parents=True)
+        runner.write_text("#!/bin/sh\n", encoding="utf-8")
+        runner.chmod(0o755)
+        self._write_heroic_config(
+            native,
+            [
+                {
+                    "app_name": "vtx",
+                    "title": "Vortex",
+                    "wine_prefix": prefix,
+                    "wineVersion": {"bin": str(runner), "name": "DW-Proton Latest", "type": "proton"},
+                }
+            ],
+        )
+
+        self.assertEqual(proton.default_proton(prefix), str(runner))
+        self.assertIsNone(proton.selected_proton(prefix))

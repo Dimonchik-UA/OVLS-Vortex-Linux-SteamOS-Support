@@ -95,6 +95,19 @@ These issues were not observed on Proton-GE Latest and DW-Proton Latest in the s
 - No fix is promised via Proton updates, Steam launch parameters, or OVLS updates.
 - These issues are independent of the window rendering problems (category A) and should not be assumed to share a single cause.
 
+## Heroic Games Launcher integration
+
+OVLS detects Heroic installations read-only and can use Heroic configuration for prefix discovery and Heroic runner selection. However:
+
+- OVLS does not modify Heroic-installed games or their Wine prefixes. For a Heroic Vortex prefix, Install/Update may update the existing Heroic sideload Vortex entry and Uninstall restores its OVLS-managed fields from the baseline.
+- Official Vortex does not automatically detect Heroic games by default. Manual addition in Vortex remains the confirmed user path (see [Supported environment](environment.md)). OVLS 0.7.0 includes Heroic Auto Discovery (snapshot + extension apply, GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`).
+- Vortex must have a corresponding game extension for the Heroic game (e.g., a GOG or Epic game extension) for mods to be managed.
+- OVLS does not auto-add Heroic install directories to `host.json` volumes. Heroic handles Linux paths and same-volume staging for its games; OVLS staging fix still applies when Vortex reports a deployment problem.
+- Zoom Platform (experimental Heroic store) is not yet supported by OVLS discovery/parsing.
+- Only native and Flatpak Heroic installations are detected. Other installation methods (AppImage, custom paths) may not be found unless they use the standard configuration directories.
+- If both native and Flatpak Heroic are installed, games from both are merged. Duplicate games (same runner and game ID) are deduplicated.
+- End-to-end runtime validation with a real Heroic-installed Epic Games or GOG title has not yet been completed.
+
 ## No automatic game detection for all games
 
 Vortex discovers games through game extensions. If a game does not have a corresponding Vortex game extension installed, Vortex may not detect it or may not show mods for it. OVLS does not add game detection for games that lack Vortex extensions.

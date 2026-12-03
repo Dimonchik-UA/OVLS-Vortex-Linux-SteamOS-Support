@@ -3,6 +3,13 @@
 const fs = require('fs');
 const path = require('path');
 
+let heroicDiscovery = null;
+try {
+  heroicDiscovery = require('./heroicDiscovery');
+} catch (e) {
+  heroicDiscovery = null;
+}
+
 const POLL_INTERVAL_MS = 2000;
 
 // Vortex reports "Mods can't be deployed." as the test-runner notification of
@@ -15,6 +22,10 @@ const STAGING_FIX_APPLY_DELAY_MS = 1000;
 // Tag file Vortex reads before deploying; name is fixed in
 // mod_management/stagingDirectory.ts (STAGING_DIR_TAG).
 const STAGING_DIR_TAG = '__vortex_staging_folder';
+
+// Pending NXM handoff from OVLS Linux handler when Vortex is already running.
+// File lives in Vortex userData dir; handler overwrites it, extension consumes and deletes it.
+const PENDING_NXM_FILE = 'ovls-pending-nxm.json';
 
 // Vortex redux action from mod_management/actions/settings.ts.
 const SET_MOD_INSTALL_PATH = 'SET_MOD_INSTALL_PATH';
@@ -396,6 +407,205 @@ function maybeOfferStagingFix(context, hostPath) {
 }
 
 
+let heroicDiscoveryApplied = false;
+let heroicDiscoveryWatching = false;
+let heroicDiscoveryRetryTimer = null;
+let lastHeroicConflictKey = null;
+
+const HEROIC_CONFLICT_NOTIFICATION_ID = 'ovls-heroic-conflict';
+
+// Reuses the staging-fix notification machinery (sendNotification with a
+// stable id + dismissNotification when the condition no longer applies +
+// listNotifications to avoid duplicates). One notification for all current
+// conflicts; it disappears once the snapshot no longer reports any.
+function maybeNotifyHeroicConflicts(context, conflicts) {
+  const api = context && context.api;
+  if (!api) return;
+  const shown = listNotifications(api.getState()).some(function (notification) {
+    return notification && notification.id === HEROIC_CONFLICT_NOTIFICATION_ID;
+  });
+
+  if (!conflicts || conflicts.length === 0) {
+    lastHeroicConflictKey = null;
+    if (shown) {
+      try { api.dismissNotification(HEROIC_CONFLICT_NOTIFICATION_ID); } catch (error) {}
+    }
+    return;
+  }
+
+  const key = conflicts.map(function (c) {
+    return String(c.runner) + '|' + String(c.heroicId);
+  }).sort().join(';');
+  // Suppress identical repeat notifications across retries/restarts of the
+  // same snapshot content.
+  if (key === lastHeroicConflictKey && shown) return;
+  lastHeroicConflictKey = key;
+
+  if (typeof api.sendNotification !== 'function') return;
+  const names = conflicts.map(function (c) { return String(c.title); });
+  const displayNames = names.length > 3
+    ? names.slice(0, 3).join(', ') + ' and ' + (names.length - 3) + ' more'
+    : names.join(', ');
+  try {
+    api.sendNotification({
+      id: HEROIC_CONFLICT_NOTIFICATION_ID,
+      type: 'warning',
+      title: 'OVLS: Heroic install conflict',
+      message:
+        'Heroic reports conflicting installations for: ' + displayNames +
+        '. Native and Flatpak installs were found. ' +
+        'OVLS skipped this game to avoid picking the wrong path. ' +
+        'Please check the game installations in Heroic and resolve the conflict.',
+    });
+    log(context, 'info', 'heroic conflict notification shown: ' + key);
+  } catch (error) {
+    log(context, 'warn', 'could not show heroic conflict notification: ' + String(error));
+  }
+}
+
+function hasTransientNoMatch(result) {
+  return !!(result && Array.isArray(result.skipped)
+    && result.skipped.some(function (s) { return s && s.reason === 'no_match'; }));
+}
+
+function shouldRetryDiscovery(result) {
+  if (!result) return false;
+  if (result.reason === 'no_known_games') return true;
+  // Partial known: some candidates no_match while known is still loading.
+  return hasTransientNoMatch(result);
+}
+
+function finalizeDiscoveryResult(result) {
+  if (!result) return false;
+  if (result.reason === 'no_dispatch') return false;
+  return !shouldRetryDiscovery(result);
+}
+
+function tryApplyHeroicDiscovery(context) {
+  if (heroicDiscoveryApplied) return;
+  if (!heroicDiscovery || typeof heroicDiscovery.applySnapshot !== 'function') return;
+  try {
+    const result = heroicDiscovery.applySnapshot(context);
+    maybeNotifyHeroicConflicts(context, result && result.conflicts);
+    if (shouldRetryDiscovery(result)) {
+      // Defer until session.gameMode.known is populated/updated; doOnce order
+      // is not guaranteed relative to gamemode_manager. Also handles partial
+      // known where target games appear later.
+      if (!heroicDiscoveryWatching) {
+        heroicDiscoveryWatching = true;
+        if (context.api && typeof context.api.onStateChange === 'function') {
+          context.api.onStateChange(['session', 'gameMode', 'known'], function () {
+            if (heroicDiscoveryApplied) return;
+            try {
+              const r = heroicDiscovery.applySnapshot(context);
+              if (finalizeDiscoveryResult(r)) {
+                heroicDiscoveryApplied = true;
+                maybeNotifyHeroicConflicts(context, r && r.conflicts);
+                if (heroicDiscoveryRetryTimer !== null) {
+                  clearInterval(heroicDiscoveryRetryTimer);
+                  heroicDiscoveryRetryTimer = null;
+                }
+              }
+            } catch (e) {
+              log(context, 'warn', 'heroic discovery retry failed: ' + String(e));
+            }
+          });
+        }
+        // Fallback: bounded retry in case onStateChange is unavailable or
+        // known games are populated before watcher registration settles.
+        let retries = 0;
+        heroicDiscoveryRetryTimer = setInterval(function () {
+          if (heroicDiscoveryApplied) {
+            clearInterval(heroicDiscoveryRetryTimer);
+            heroicDiscoveryRetryTimer = null;
+            return;
+          }
+          if (retries >= 30) {
+            heroicDiscoveryApplied = true;
+            clearInterval(heroicDiscoveryRetryTimer);
+            heroicDiscoveryRetryTimer = null;
+            log(context, 'info', 'heroic discovery retry limit reached (30x2s); stopping');
+            return;
+          }
+          retries += 1;
+          try {
+            const r = heroicDiscovery.applySnapshot(context);
+            if (finalizeDiscoveryResult(r)) {
+              heroicDiscoveryApplied = true;
+              maybeNotifyHeroicConflicts(context, r && r.conflicts);
+              clearInterval(heroicDiscoveryRetryTimer);
+              heroicDiscoveryRetryTimer = null;
+            }
+          } catch (e) {
+            // ignore, next retry
+          }
+        }, 2000);
+      }
+      return;
+    }
+    if (finalizeDiscoveryResult(result)) {
+      heroicDiscoveryApplied = true;
+    }
+  } catch (error) {
+    log(context, 'warn', 'heroic discovery apply failed: ' + String(error));
+  }
+}
+
+function applyHeroicDiscoveryOnce(context) {
+  tryApplyHeroicDiscovery(context);
+}
+
+function pendingNxmPath(context) {
+  try {
+    if (context && context.api && typeof context.api.getPath === 'function') {
+      const userData = context.api.getPath('userData');
+      if (typeof userData === 'string' && userData !== '') {
+        return path.join(userData, PENDING_NXM_FILE);
+      }
+    }
+  } catch (error) {
+    // ignore
+  }
+  return null;
+}
+
+function checkPendingNxm(context) {
+  const file = pendingNxmPath(context);
+  if (!file) return;
+  let raw;
+  try {
+    if (!fs.existsSync(file)) return;
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    return;
+  }
+  // Consume first: delete before emitting to avoid duplicate processing loops.
+  try { fs.unlinkSync(file); } catch (error) { /* ignore */ }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    log(context, 'warn', 'pending NXM: invalid JSON, ignored');
+    return;
+  }
+  const url = parsed && typeof parsed.url === 'string' ? parsed.url.trim() : '';
+  if (!url.toLowerCase().startsWith('nxm://')) {
+    log(context, 'warn', 'pending NXM: invalid url, ignored');
+    return;
+  }
+  try {
+    if (context && context.api && context.api.events && typeof context.api.events.emit === 'function') {
+      context.api.events.emit('start-download-url', url);
+      log(context, 'info', 'pending NXM delivered: ' + url.slice(0, 80));
+    } else {
+      log(context, 'warn', 'pending NXM: api.events.emit unavailable');
+    }
+  } catch (error) {
+    log(context, 'warn', 'pending NXM delivery failed: ' + String(error));
+  }
+}
+
 function init(context) {
   setTimeout(function () {
     setInterval(function () {
@@ -404,8 +614,23 @@ function init(context) {
       } catch (error) {
         log(context, 'warn', 'staging check failed: ' + String(error));
       }
+      try {
+        checkPendingNxm(context);
+      } catch (error) {
+        log(context, 'warn', 'pending NXM check failed: ' + String(error));
+      }
     }, POLL_INTERVAL_MS);
   }, 3000);
+
+  // Architecture C stage 2: apply Heroic discovery snapshot once.
+  // context.once order is not guaranteed; if known games are not ready, retry
+  // on session.gameMode.known state changes.
+  const runHeroic = function () { tryApplyHeroicDiscovery(context); };
+  if (typeof context.once === 'function') {
+    context.once(runHeroic);
+  } else {
+    setTimeout(runHeroic, 5000);
+  }
 
   return true;
 }
@@ -421,8 +646,24 @@ init.normalizedWindowsPath = normalizedWindowsPath;
 init.wineDrive = wineDrive;
 init.activeGameIdFor = activeGameIdFor;
 init.listNotifications = listNotifications;
+init.maybeNotifyHeroicConflicts = maybeNotifyHeroicConflicts;
 init.resetOfferedStagingFixes = function () {
   offeredStagingFixes.clear();
   lastStagingReport = null;
+};
+// Heroic discovery internals: exposed for the node test harness only.
+init.heroicDiscovery = heroicDiscovery;
+init.applyHeroicDiscoveryOnce = applyHeroicDiscoveryOnce;
+init.tryApplyHeroicDiscovery = tryApplyHeroicDiscovery;
+init.resetHeroicDiscoveryState = function () {
+  heroicDiscoveryApplied = false;
+  heroicDiscoveryWatching = false;
+  if (heroicDiscoveryRetryTimer !== null) {
+    clearInterval(heroicDiscoveryRetryTimer);
+    heroicDiscoveryRetryTimer = null;
+  }
+  if (heroicDiscovery && typeof heroicDiscovery.resetLogState === 'function') {
+    heroicDiscovery.resetLogState();
+  }
 };
 module.exports = init;

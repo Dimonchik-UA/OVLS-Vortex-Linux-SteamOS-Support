@@ -1,0 +1,12 @@
+{
+  "epicapp1": {
+    "winePrefix": "/home/deck/Games/Heroic/Prefixes/Epic Game",
+    "wineVersion": {
+      "bin": "/usr/bin/wine",
+      "name": "Wine - system",
+      "type": "wine"
+    }
+  },
+  "version": "v0",
+  "explicit": true
+}

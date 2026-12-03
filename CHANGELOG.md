@@ -2,6 +2,34 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 0.7.0
+
+**Status:** released and published on GitHub as `v0.7.0`.
+
+### Added
+
+- Read-only discovery of Heroic Games Launcher: OVLS detects Heroic (native and Flatpak), reads installed games (GOG, Epic/Legendary, Amazon/Nile, sideload), Wine prefixes and configured runners, and reports Heroic status in diagnostics.
+- Heroic Vortex prefixes are discovered from Heroic configuration and can be selected in the existing prefix chooser; for Heroic prefixes OVLS uses the runner configured in Heroic.
+- User documentation section for using Vortex with Heroic games (manual game addition via `Z:\...`, staging).
+- Heroic Auto Discovery: OVLS builds a read-only discovery snapshot (`heroic-discovery.json`) from Heroic GOG and Epic/Legendary games and the Vortex Extension applies it through the Vortex API with exact store-ID matching. Games are skipped when the Vortex game extension does not provide a usable `requiredFiles` list, when the install path is missing, or when the path was set manually.
+- The Extension reports a notification (`ovls-heroic-conflict`) when a Native and a Flatpak Heroic installation point the same game at different install paths, and retries discovery in a bounded interval while the known-games list is still incomplete.
+- Vortex can be launched for a Heroic prefix with the runner configured in Heroic, without a dependency on Steam discovery, Steam compatdata or Steam Proton selection.
+- NXM links for a Heroic prefix are delivered through a file handoff in the Vortex user data when Vortex is already running, so the link is not lost when a second Vortex instance cannot attach to the running one. With Vortex closed, the link is delivered through the Heroic protocol handler.
+- The existing Heroic sideload entry for Vortex is updated during install and update: the executable is pointed at the installed `Vortex.exe` of the matching prefix, the title is set to `Vortex (OVLS)`, and the OVLS artwork is installed. OVLS does not create a second Heroic entry.
+- Uninstall restores the previous Heroic sideload entry from an immutable baseline. Changes made to the entry after the OVLS integration are kept as user data.
+
+### Changed
+
+- Install, update and uninstall are separated by prefix type. For a Heroic prefix, OVLS waits for Heroic to close (up to five minutes) and does not touch the Steam shortcut or Steam artwork; for a Steam prefix the existing Steam behaviour is unchanged. The installer and Manager now show the Proton tool for a Steam prefix and the Heroic runner for a Heroic prefix, and prefix labels name their source.
+- Uninstall only removes OVLS components after the launcher integration was restored successfully. If the launcher is still running, its state cannot be determined, or the restore fails, the uninstall is stopped and the components, baseline and configuration are kept.
+- The `libraryfolders.vdf` of a prefix is repaired when all of its paths point to Wine drive letters that do not exist in that prefix. A valid file is left untouched.
+- The Vortex detection used for the Heroic NXM handoff now matches a process to a prefix by its process environment (`STEAM_COMPAT_DATA_PATH` or `WINEPREFIX`) instead of by the presence of `Vortex.exe` in a command line. When the process data cannot be read, OVLS falls back to the protocol handler instead of assuming that Vortex is running.
+- The GOG game title lookup accepts `app_name` as a fallback for `appName`. When both fields are present and valid, `appName` is used. Game identifiers, the discovery snapshot and Auto Discovery are unchanged.
+
+### Fixed
+
+- The pending NXM handoff file is now also removed from Heroic prefixes that are not in the default directories. Only the exact `ovls-pending-nxm.json` file of a Vortex user data directory is deleted; other Vortex files are not touched.
+
 ## 0.6.1
 
 **Status:** released 2026-11-30 as `v0.6.1`.
