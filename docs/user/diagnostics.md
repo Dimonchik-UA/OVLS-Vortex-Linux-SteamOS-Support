@@ -60,9 +60,11 @@ OVLS writes logs to the following locations:
 | Vortex log | `<prefix>/pfx/drive_c/users/<user>/AppData/Roaming/Vortex/vortex.log` | Vortex application log; OVLS extension lines start with `OVLS9` |
 | OVLS launch log | `$XDG_STATE_HOME/ovls/launch.log` (typically `~/.local/state/ovls/launch.log`) | Vortex launch and Proton output |
 | OVLS NXM log | `$XDG_DATA_HOME/ovls/nxm.log` (typically `~/.local/share/ovls/nxm.log`) | Vortex output for `nxm://` links |
+| Heroic discovery watcher log | `$XDG_STATE_HOME/ovls/refresh-heroic-discovery-<hash>.log` (typically `~/.local/state/ovls/refresh-heroic-discovery-<hash>.log`) | Diagnostics for the Heroic discovery watcher (single-run refresh loop while Vortex runs for a Heroic prefix) |
+| Heroic discovery watcher lock | `$XDG_STATE_HOME/ovls/refresh-heroic-discovery-<hash>.lock` (same directory) | Per-prefix single-instance lock for the watcher |
 | OVLS package log | `$XDG_DATA_HOME/ovls/ovls/ovls.log` (default `~/.local/share/ovls/ovls/ovls.log` when `XDG_DATA_HOME` is unset) | OVLS package manager log (currently no records) |
 
-The OVLS launch and NXM logs are limited to 1 MB each, with two rotated copies (`launch.log.1`, `launch.log.2`, and the same for `nxm.log`). Older output is discarded automatically. Uninstall removes all OVLS logs and their rotated copies.
+The OVLS launch and NXM logs are limited to 1 MB each, with two rotated copies (`launch.log.1`, `launch.log.2`, and the same for `nxm.log`). The Heroic discovery watcher log is bounded (trimmed in place when it grows past 512 KB, keeping the last 128 KB). Older output is discarded automatically. Uninstall removes OVLS launch/NXM logs and their rotated copies, and also removes owned Heroic watcher files (`refresh-heroic-discovery-*.log`, `refresh-heroic-discovery-*.lock`, watcher temp leftovers, and `watcher-launch.log*`) from the OVLS state directory.
 
 ## Common problems and solutions
 

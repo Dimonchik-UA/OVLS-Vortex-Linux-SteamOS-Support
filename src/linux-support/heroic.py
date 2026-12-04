@@ -20,6 +20,39 @@ _HEROIC_CONFIG_CANDIDATES = (
     Path("~/.var/app/com.heroicgameslauncher.hgl/config/heroic"),
 )
 
+
+def _heroic_config_candidates():
+    """Yield Heroic config roots for native and Flatpak installations.
+
+    On the host the native and Flatpak paths are enough.  Inside the Heroic
+    Flatpak sandbox ``$HOME`` is remapped to the app-private directory and the
+    host configuration is exposed through ``$XDG_CONFIG_HOME`` (usually
+    ``/var/config``) or ``$HOME/config``.  Those views never match the host
+    paths, so they must be checked explicitly when the OVLS refresher runs from
+    ``beforeLaunchScriptPath`` inside the sandbox.
+    """
+    candidates = []
+    xdg_config = os.environ.get("XDG_CONFIG_HOME")
+    if xdg_config:
+        candidates.append(Path(xdg_config).expanduser() / "heroic")
+    try:
+        candidates.append(Path.home() / "config" / "heroic")
+    except (KeyError, RuntimeError):
+        pass
+    candidates.extend(_HEROIC_CONFIG_CANDIDATES)
+
+    seen = set()
+    for candidate in candidates:
+        path = Path(candidate).expanduser()
+        try:
+            key = str(path.resolve(strict=False))
+        except (OSError, RuntimeError):
+            key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        yield path
+
 # Same Vortex prefix markers as steam.is_vortex_prefix, kept local so Heroic
 # discovery stays read-only and does not depend on Steam-specific modules.
 _VORTEX_EXE_REL = Path("pfx") / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
@@ -39,7 +72,7 @@ def find_all_heroic_configs(config_dir=None):
         return []
 
     result = []
-    for candidate in _HEROIC_CONFIG_CANDIDATES:
+    for candidate in _heroic_config_candidates():
         path = candidate.expanduser()
         if (path / "config.json").is_file():
             result.append(path)

@@ -9,7 +9,7 @@ To contribute to OVLS, you will need:
 - **Linux** (SteamOS 3.x Desktop Mode or compatible Linux distribution)
 - **Python 3.14** — the version pinned by CI (`actions/setup-python@v7`); OVLS is written in Python 3
 - **Steam** and **official Vortex** installed in a Proton prefix
-- **Proton-GE** (preferring "latest") for testing; **Proton 11.0** as fallback (Proton 11.0, Hotfix, Experimental showed window issues in testing)
+- **Proton-GE** (preferring "latest") and **DW-Proton Latest** for testing; **Proton 11.0** as fallback (Proton 11.0, Hotfix, Experimental showed window issues in testing; DW-Proton Latest and Proton-GE Latest worked normally)
 - **kdialog** or **zenity** (for graphical dialogs; CLI works without either)
 - **Git** — for version control of the project repository
 - **Node.js 26.13.1** — pinned by CI (`actions/setup-node@v7`); required by the Extension staging harness tests
@@ -58,7 +58,7 @@ Before submitting changes:
 - Test Extension installation and removal
 - Test NXM handler registration
 - Verify that the official Vortex executable and installation settings are not modified by OVLS; the Extension is installed into Vortex's plugin directory and writes `settings.mods.installPath[gameId]` only when the user accepts its `Move staging folder` notification
-- Test on multiple Proton versions (Proton-GE preferring "latest", Proton 11.0, Proton Hotfix, Proton Experimental) if possible
+- Test on multiple Proton versions (Proton-GE preferring "latest", DW-Proton Latest, Proton 11.0, Proton Hotfix, Proton Experimental) if possible
 
 ### Reproducible CI checks
 

@@ -58,7 +58,8 @@ class SteamLibraryRepairTest(unittest.TestCase):
         self.assertEqual(state["broken_library_paths"], ["S:/.local/share/Steam"])
         text = self._vdf().read_text(encoding="utf-8")
         self.assertNotIn('"S:', text)
-        self.assertIn('.local\\share\\Steam"', text)
+        expected = installer._wine_path(self.prefix, self.steam_root)
+        self.assertIn(f'"path"\t\t"{expected}"', text)
 
     def test_keeps_resolvable_existing_file(self):
         self._vdf().parent.mkdir(parents=True, exist_ok=True)

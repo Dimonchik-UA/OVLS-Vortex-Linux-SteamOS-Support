@@ -964,6 +964,29 @@ def _remove_pending_nxm_files():
     return removed
 
 
+def _is_owned_watcher_file(name):
+    """True for OVLS Heroic watcher logs/locks/temp leftovers."""
+    if name == "watcher-launch.log":
+        return True
+    prefix = "watcher-launch.log."
+    if name.startswith(prefix):
+        suffix = name[len(prefix):]
+        return suffix == "tmp" or (suffix.isdigit() and 1 <= int(suffix) <= proton.LOG_BACKUP_COUNT)
+    if name.startswith(".watcher-launch.log.") and name.endswith(".tmp"):
+        return True
+    base = "refresh-heroic-discovery-"
+    if name.startswith("." + base) and name.endswith(".tmp"):
+        inner = name[len("." + base):-len(".tmp")]
+        return bool(inner)
+    if not name.startswith(base):
+        return False
+    rest = name[len(base):]
+    for suffix in (".log.tmp", ".log", ".lock"):
+        if rest.endswith(suffix):
+            return len(rest) > len(suffix)
+    return False
+
+
 def remove_user_logs():
     """Delete OVLS launch/NXM logs and their rotations outside the code copy.
 
@@ -976,6 +999,17 @@ def remove_user_logs():
     removed += _remove_log_files(state_dir, "launch.log")
     removed += _remove_log_files(data_dir, "nxm.log")
     removed += _remove_log_files(data_dir, "nxm-direct.log")
+    # Heroic watcher: per-prefix logs/locks + temp leftovers (and watcher-launch.log).
+    if state_dir.is_dir():
+        for entry in sorted(state_dir.iterdir(), key=lambda p: p.name):
+            if not _is_owned_watcher_file(entry.name):
+                continue
+            if entry.is_file() and not entry.is_symlink():
+                try:
+                    entry.unlink()
+                    removed.append(str(entry))
+                except OSError:
+                    pass
     removed += _remove_pending_nxm_files()
     for directory in (state_dir, data_dir):
         try:
@@ -1414,6 +1448,13 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             }
         heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
     save_prefix(target_prefix, steam_shortcut_appid=steam_shortcut.get("appid"))
+    heroic_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        heroic_discovery_snapshot = extension_installer.refresh_heroic_snapshot(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
     return {
         "status": install_result.get("status", "ok"),
         "prefix": str(target_prefix),
@@ -1424,6 +1465,7 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         "shortcuts": shortcut_result,
         "steam_shortcut": steam_shortcut,
         "heroic_shortcut": heroic_shortcut,
+        "heroic_discovery_snapshot": heroic_discovery_snapshot,
     }
 
 
@@ -1488,6 +1530,14 @@ def verify(prefix=None):
             "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         }
 
+    heroic_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        heroic_discovery_snapshot = extension_installer.refresh_heroic_snapshot(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
+
     relevant_shortcut_ok = (
         heroic_shortcut_state["status"] != "attention_required"
         if heroic_prefix
@@ -1510,6 +1560,7 @@ def verify(prefix=None):
         "heroic_shortcut": heroic_shortcut_state,
         "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         "installation": installed,
+        "heroic_discovery_snapshot": heroic_discovery_snapshot,
     }
 
 
@@ -1650,6 +1701,9 @@ def uninstall(prefix=None):
         "registry_backups": _remove_registry_backups(target_prefix),
         "backups": remove_backups(),
     }
+    # Best-effort: remove empty OVLS bin dir (refresher script is removed by
+    # heroic restore; the dir itself is not in manifest).
+    _remove_empty_dir(desktop.data_home() / APP_DIR / "bin")
     result["empty_dirs_removed"] = {
         "data": _remove_empty_dir(desktop.data_home() / APP_DIR),
         "state": _remove_empty_dir(desktop.state_home() / APP_DIR),

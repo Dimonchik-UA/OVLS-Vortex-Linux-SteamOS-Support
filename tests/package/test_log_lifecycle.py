@@ -269,6 +269,12 @@ class UserLogCleanupTest(unittest.TestCase):
             state_dir / "launch.log",
             state_dir / "launch.log.1",
             state_dir / "launch.log.2",
+            state_dir / "watcher-launch.log",
+            state_dir / "watcher-launch.log.1",
+            state_dir / ".watcher-launch.log.tmp",
+            state_dir / "refresh-heroic-discovery-abc123.log",
+            state_dir / "refresh-heroic-discovery-abc123.lock",
+            state_dir / ".refresh-heroic-discovery-abc123.log.tmp",
             data_dir / "nxm.log",
             data_dir / "nxm.log.1",
             data_dir / "nxm.log.2",
@@ -277,6 +283,8 @@ class UserLogCleanupTest(unittest.TestCase):
             state_dir / "launch.log.bak",
             state_dir / "launch.log.3",
             state_dir / "notes.txt",
+            state_dir / "refresh-heroic-discovery-.log",
+            state_dir / "refresh-heroic-discovery.log",
             data_dir / "nxm.log.old",
         ]
         for path in owned + foreign:

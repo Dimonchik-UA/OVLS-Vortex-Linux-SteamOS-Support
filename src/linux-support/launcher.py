@@ -26,6 +26,8 @@ import package
 import proton
 import steam
 import tempfiles
+import heroic_shortcuts
+import heroic_watcher
 
 CONFIG_FILE = "config.json"
 VORTEX_EXE_REL = Path("pfx") / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
@@ -159,6 +161,65 @@ def confirm(message):
     return bool(result is not None and result.returncode == 0)
 
 
+def _start_watcher(prefix):
+    """Start the Heroic discovery watcher in background (best-effort).
+
+    The watcher is a separate process that exits when Vortex closes. We do not
+    wait for it. Duplicate prevention is handled by the watcher's own lock.
+    """
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve().parent / "ovls.py"),
+        "refresh-heroic-discovery",
+        "--prefix",
+        str(prefix),
+        "--watch",
+    ]
+    log_dir = desktop.state_home() / "ovls"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    out_path = log_dir / "watcher-launch.log"
+    tmp = out_path.with_name(f".{out_path.name}.tmp")
+    try:
+        if out_path.is_file() and out_path.stat().st_size > 512 * 1024:
+            tail = out_path.read_bytes()[-128 * 1024:]
+            tmp.write_bytes(tail)
+            os.replace(tmp, out_path)
+    except OSError:
+        try:
+            if tmp.is_file():
+                tmp.unlink()
+        except Exception:
+            pass
+    try:
+        out = out_path.open("ab")
+    except OSError:
+        out = subprocess.DEVNULL
+    try:
+        subprocess.Popen(
+            cmd,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception:
+        if out is not subprocess.DEVNULL:
+            try:
+                out.close()
+            except Exception:
+                pass
+        return False
+    if out is not subprocess.DEVNULL:
+        try:
+            out.close()
+        except Exception:
+            pass
+    return True
+
+
 def choose_directory(
     start=None,
     prompt="Select the Vortex prefix directory (with pfx/drive_c/users/ and Vortex.exe)",
@@ -237,6 +298,8 @@ def run(argv=None):
     except Exception as exc:
         print(f"OVLS: heroic discovery snapshot refresh failed: {exc}", file=sys.stderr)
 
+    # Architecture C stage 2: start watcher after successful spawn below.
+
     # Default Electron args for better Wine performance; can be overridden via OVLS_VORTEX_ARGS
     if os.environ.get("OVLS_VORTEX_ARGS"):
         extra_vortex_args = os.environ["OVLS_VORTEX_ARGS"].split()
@@ -277,6 +340,14 @@ def run(argv=None):
         except (OSError, ValueError) as exc:
             show_message(f"Could not start Vortex:\n{exc}")
             return 2
+
+    # Keep the snapshot in sync while Vortex runs. Start only after a
+    # successful spawn to avoid orphan watchers on launch failure.
+    if heroic_shortcuts.refresher_hook_active_for_prefix(prefix):
+        try:
+            _start_watcher(str(prefix))
+        except Exception as exc:
+            print(f"OVLS: watcher start failed: {exc}", file=sys.stderr)
 
     payload = {
         "status": "launched",

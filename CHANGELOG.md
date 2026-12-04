@@ -2,9 +2,32 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 0.7.5
+
+**Status:** released 2026-12-04 as `v0.7.5`.
+
+Adds Heroic discovery snapshot refresh and makes Heroic auto-discovery matching more reliable.
+
+### Added
+
+- Heroic discovery snapshot refresh for the Heroic Vortex integration: OVLS manages only the `beforeLaunchScriptPath` field of the existing Heroic Vortex sideload entry, installs a managed refresher script, and runs a single-instance watcher while Vortex is running for that prefix. The watcher refreshes only the managed `heroic-discovery.json` snapshot and exits after Vortex closes.
+
+### Changed
+
+- The Vortex Extension now checks the Heroic discovery snapshot by fingerprint (`mtimeMs+size`) on startup and periodically, and re-applies safe discovery results when the snapshot changes.
+- Heroic game discovery matching now falls back by store ID from saved game details (`details.epicAppId/gogAppId`) and then by exact normalized game name when store-ID matching finds no candidate. Ambiguous name matches are skipped.
+- Install and verify operations (`bash install.sh install` / `bash install.sh verify`, or `python3 ovls.py package install|verify`) refresh the Heroic discovery snapshot on a best-effort basis for Heroic prefixes.
+
+### Fixed
+
+- The Heroic refresher hook is fail-safe and does not block Heroic launch when snapshot refresh fails.
+- Uninstall cleanup now removes OVLS watcher log/lock files and managed Heroic artwork copies left in the Heroic config directory.
+
 ## 0.7.0
 
-**Status:** released and published on GitHub as `v0.7.0`.
+**Status:** released 2026-12-03 as `v0.7.0`.
+
+Adds Heroic Games Launcher support for detection, prefixes, NXM delivery, and Heroic/Steam-separated install and uninstall flows.
 
 ### Added
 
@@ -34,6 +57,8 @@ This file records user-facing changes to OVLS. The newest version is listed firs
 
 **Status:** released 2026-11-30 as `v0.6.1`.
 
+Updates the OVLS Manager and Vortex launcher icons.
+
 ### Added
 
 - Added OVLS Manager icon.
@@ -44,7 +69,9 @@ This file records user-facing changes to OVLS. The newest version is listed firs
 
 ## 0.6.0
 
-**Status:** released 2026-11-30.
+**Status:** released 2026-11-30 as `v0.6.0`.
+
+Integrates OVLS into an existing Steam non-Steam shortcut with Steam Library artwork and a safe restore flow.
 
 ### Added
 
@@ -69,6 +96,8 @@ This file records user-facing changes to OVLS. The newest version is listed firs
 ## 0.5.0
 
 **Status:** released 2026-11-28 as `v0.5.0`.
+
+Adds a Manager menu for browsing Vortex paths and game folders using a read-only Vortex state reader.
 
 ### Added
 

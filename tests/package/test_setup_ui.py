@@ -551,7 +551,7 @@ class SetupUiTest(unittest.TestCase):
         }
         with mock.patch.object(setup_ui.package, "verify", return_value=result), \
                 mock.patch.object(
-                    setup_ui.updater, "current_local_version", return_value="0.7.0"
+                    setup_ui.updater, "current_local_version", return_value="0.7.5"
                 ):
             setup_ui.action_verify()
 
@@ -571,7 +571,7 @@ class SetupUiTest(unittest.TestCase):
         }
         with mock.patch.object(setup_ui.package, "verify", return_value=result), \
                 mock.patch.object(
-                    setup_ui.updater, "current_local_version", return_value="0.7.0"
+                    setup_ui.updater, "current_local_version", return_value="0.7.5"
                 ) as version, mock.patch.object(
                     setup_ui.steam, "selected_proton_name", return_value="GE-Proton9-2"
                 ) as selected_proton:
@@ -582,7 +582,7 @@ class SetupUiTest(unittest.TestCase):
         lines = self.show_info.call_args[0][0].splitlines()
         self.assertEqual(
             [line for line in lines if line.startswith("OVLS version:")],
-            ["OVLS version: 0.7.0"],
+            ["OVLS version: 0.7.5"],
         )
         self.assertEqual(
             lines[:7],
@@ -591,7 +591,7 @@ class SetupUiTest(unittest.TestCase):
                 "",
                 f"Prefix: {self.prefix}",
                 "Proton: Proton-GE Latest",
-                "OVLS version: 0.7.0",
+                "OVLS version: 0.7.5",
                 "Code copy: unchanged",
                 "Shortcuts: ok",
             ],
@@ -612,7 +612,7 @@ class SetupUiTest(unittest.TestCase):
         }
         with mock.patch.object(setup_ui.package, "verify", return_value=result), \
                 mock.patch.object(
-                    setup_ui.updater, "current_local_version", return_value="0.7.0"
+                    setup_ui.updater, "current_local_version", return_value="0.7.5"
                 ):
             setup_ui.action_verify()
             installer_lines = self.show_info.call_args[0][0].splitlines()

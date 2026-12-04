@@ -5,6 +5,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import filesystem
 import heroic_discovery
 import steam
 import tempfiles
@@ -91,29 +92,12 @@ def _host_home():
 
 def _z_root(prefix_path):
     """Host directory mapped to the prefix ``z:`` drive, or None."""
-    prefix = Path(prefix_path).expanduser().resolve(strict=True)
-    z_link = prefix / "pfx" / "dosdevices" / "z:"
-    try:
-        if not z_link.is_symlink():
-            return None
-        z_target = Path(os.readlink(z_link))
-        if not z_target.is_absolute():
-            z_target = z_link.parent / z_target
-        return z_target.resolve(strict=False)
-    except (OSError, RuntimeError, ValueError):
-        return None
+    return filesystem.wine_z_root(prefix_path)
 
 
 def _wine_path(host_path, z_root):
     """Return the Windows view of ``host_path`` through ``z_root``, or None."""
-    try:
-        relative = Path(host_path).resolve(strict=False).relative_to(z_root)
-    except (OSError, RuntimeError, ValueError):
-        return None
-    text = str(relative)
-    if text == ".":
-        return "Z:\\"
-    return "Z:\\" + text.replace("/", "\\")
+    return filesystem.wine_path_from_host(host_path, z_root)
 
 
 def _mount_point(path):

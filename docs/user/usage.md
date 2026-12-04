@@ -106,7 +106,7 @@ Manager opens the resolved folder directly in the file manager with `xdg-open`. 
 Use this action to remove OVLS components. Uninstall removes only OVLS-owned files:
 
 - The installed OVLS code copy, including `MANIFEST.sha256`, `VERSION`, and the saved prefix setting (`~/.config/ovls/config.json`)
-- The installed OVLS Extension from the Vortex plugin directory in the selected prefix (only OVLS-owned files: `info.json`, `index.js`, and generated `host.json`)
+- The installed OVLS Extension from the Vortex plugin directory in the selected prefix (only OVLS-owned files: `info.json`, `index.js`, `heroicDiscovery.js`, and the generated `host.json` and `heroic-discovery.json`)
 - The NXM handler and its state file
 - Desktop shortcuts
 - OVLS logs and their rotated copies (`ovls.log`, `launch.log`, `nxm.log`, `.1`, `.2`)
@@ -144,7 +144,7 @@ If you prefer the command line or do not have kdialog/zenity installed, you can 
 | `bash install.sh verify --prefix /path/to/prefix` | Verify the installation |
 | `bash install.sh uninstall --prefix /path/to/prefix` | Remove OVLS components from a prefix |
 
-If you omit `--prefix`, OVLS uses the remembered prefix from your config file (`~/.config/ovls/config.json`), a known host location, or a single Vortex found by the Steam prefix scan. If several valid prefixes are found, the command line does not guess: pass `--prefix /path/to/compatdata` explicitly.
+If you omit `--prefix`, OVLS uses the remembered prefix from your config file (`~/.config/ovls/config.json`), a known host location, or a single Vortex found by the Steam or Heroic prefix scan. If several valid prefixes are found, the command line does not guess: pass `--prefix /path/to/compatdata` explicitly.
 
 ## Prefix detection
 
@@ -154,11 +154,12 @@ For automatic selection, OVLS checks a valid Vortex prefix in this order:
 2. The prefix you previously selected (saved in `~/.config/ovls/config.json`)
 3. `~/Windows/prefix`
 4. Every `<Steam root>/steamapps/compatdata/<appid>` that actually contains Vortex, including roots in additional Steam libraries that are present and mounted (the appid is assigned by Steam and differs between users)
+5. Vortex prefixes found in Heroic Games Launcher configuration (native and Flatpak installations)
 
 A valid prefix must contain both `pfx/drive_c/users/` and `pfx/drive_c/Program Files/Vortex/Vortex.exe`.
 
 - **One Vortex found:** its prefix is used automatically, without a dialog.
-- **Several found:** the graphical Installer and Manager list the prefix paths, labelled with the detected Proton tool and storage type (`Internal storage`, `SD card`, or `Storage type unknown`), and install only into the one you select. Cancelling aborts the operation.
+- **Several found:** the graphical Installer and Manager list the prefix paths, labelled with their source and storage type (`Internal storage`, `SD card`, or `Storage type unknown`), and install only into the one you select. Steam prefixes are labelled with the detected Proton tool; Heroic prefixes are labelled with the runner configured in Heroic, not a Proton tool. Cancelling aborts the operation.
 - **None found:** OVLS says Vortex was not found, offers a directory chooser, and validates the folder you pick. The CLI requires `--prefix /path/to/compatdata`.
 
 **Select Vortex prefix (pfx)** in the Manager is a separate action: it always opens the directory chooser, never replaces your choice with an automatically found prefix (a found prefix is only the chooser's starting folder), and leaves the saved configuration untouched if you cancel.

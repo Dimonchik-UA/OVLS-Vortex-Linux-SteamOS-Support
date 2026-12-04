@@ -2,25 +2,20 @@
 
 # OVLS — Linux Support for Official Vortex
 
-Vortex is a mod manager for PC games developed by Nexus Mods. OVLS (Vortex Linux Support) is an independent external layer that enables the official Windows version of Vortex to run on SteamOS/Linux through Proton, without modifying Vortex itself.
+Vortex is a mod manager for PC games developed by Nexus Mods. OVLS (Vortex Linux Support) is an independent external layer that enables the official Windows version of Vortex to run on Linux (including SteamOS) through Proton/Wine, without modifying Vortex itself.
 
 Repository: https://github.com/Dimonchik-UA/Vortex-Linux-Support
 
 ## What OVLS does
 
-OVLS is not Vortex, and it does not change the official Vortex application files. Installation does not edit Vortex user settings; the bundled Extension can write `settings.mods.installPath[gameId]` only when the user accepts its `Move staging folder` notification. It is a separate, installable layer that adds Linux/SteamOS integration around the official Vortex application; it installs and removes its own Extension separately:
+OVLS is not Vortex, and it does not change the official Vortex application files. Installation does not edit Vortex user settings; the bundled Extension can write `settings.mods.installPath[gameId]` only when the user accepts its `Move staging folder` notification. It is a separate, installable layer that adds Linux integration around the official Vortex application and its own Extension.
 
-- **Vortex desktop entry** (`ovls-vortex.desktop`): created in the applications menu **and** on the desktop (Name: `Vortex`, Comment: `Official Vortex on Linux`, Categories: `Game;`). It is **not a supported way to launch Vortex**: in testing it did not start Vortex, and the cause was not investigated. The supported launch path is the existing Steam non-Steam shortcut for the Vortex prefix (`Vortex (OVLS)`), which runs `~/.local/share/ovls/bin/ovls-vortex`. That launcher script resolves Proton for the selected prefix: first the compatibility tool from Steam's `config/config.vdf → CompatToolMapping`, then — if there is no entry for that appid — the tool recorded in `compatdata/<appid>/config_info` (accepted only when installed). Only when neither source yields an installed tool does it prefer a recommended tool (DW-Proton or Proton-GE), then any other installed Proton. No specific Proton version is required; select the tool in Steam. `--proton` is an explicit override only for direct `ovls.py launch` and `ovls.py nxm` calls — the Steam shortcut, Manager and `install.sh` do not accept it. Proton-GE and DW-Proton Latest did not show window issues in testing; Proton 11.0, Hotfix, and Experimental did. See [Launching Vortex](docs/user/usage.md#launching-vortex).
-- **OVLS Manager** (`ovls-manager.desktop`): Installs or updates the OVLS Extension in the selected Vortex prefix and registers the NXM handler and desktop shortcuts in your user XDG directories; also handles verify, uninstall, and prefix selection. Name: `OVLS Manager`. Comment: `OVLS Manager (Official Vortex Linux Support)`. Installed in the applications menu only. Categories: `Utility;`.
-- **NXM handler** (`ovls-nxm.desktop`): Registers the `nxm://` protocol handler so that “Download with Vortex” buttons on Nexus Mods can be passed to the official Vortex running through Proton. Name: `OVLS NXM Handler`. Installed as a hidden protocol-handler entry (`NoDisplay=true`), not shown as a regular application. Categories: `Game;`. Game Mode support is only partially verified; see [Known limitations](docs/user/limitations.md).
-
-For the selected Steam non-Steam shortcut, OVLS stores an immutable baseline of the four fields and four Library artwork files it changes, then restores only those items on Uninstall after Steam closes. User-changed fields or artwork are kept and reported; Vortex, its prefix, mods, staging and settings are not removed or rolled back. See [Installation](docs/user/installation.md) and [Usage](docs/user/usage.md).
-
-OVLS installs three shortcuts:
-
-- **Vortex desktop entry** — on the desktop and in the applications menu; not a supported launch path (see [Launching Vortex](docs/user/usage.md#launching-vortex)).
-- **OVLS Manager shortcut** — in the applications menu only.
-- **NXM handler** — a protocol-handler entry, not a regular menu application.
+- **Prefix detection and launcher selection**: detects supported Vortex prefixes in Steam libraries and in Heroic Games Launcher configuration (native and Flatpak). If exactly one supported prefix is found, OVLS selects it automatically regardless of source (Steam or Heroic). If several prefixes are found, OVLS asks the user to choose the required prefix. For Steam prefixes OVLS resolves Proton (Steam selection first, then the tool recorded in the prefix when installed, otherwise a recommended installed Proton). For Heroic prefixes OVLS uses the runner configured in Heroic.
+- **Heroic game discovery**: reads Heroic library/configuration read-only (including GOG, Epic/Legendary, Amazon/Nile and sideload entries) and builds a Heroic discovery snapshot for the Vortex Extension. The Extension applies safe matches through the Vortex API; OVLS can refresh the snapshot on install/verify/launch and, for Heroic prefixes, through a managed Heroic hook/watcher while Vortex is running.
+- **Vortex desktop entry** (`ovls-vortex.desktop`): created in the applications menu **and** on the desktop (Name: `Vortex`, Comment: `Official Vortex on Linux`, Categories: `Game;`). It is **not a supported way to launch Vortex**: in testing it did not start Vortex, and the cause was not investigated. The supported launch path is the existing Steam non-Steam shortcut for the Vortex prefix (`Vortex (OVLS)`), which runs `~/.local/share/ovls/bin/ovls-vortex`. The Steam launcher script resolves Proton for the selected prefix: first the compatibility tool from Steam's `config/config.vdf → CompatToolMapping`, then — if there is no entry for that appid — the tool recorded in `compatdata/<appid>/config_info` (accepted only when installed). Only when neither source yields an installed tool does it prefer a recommended tool (DW-Proton or Proton-GE), then any other installed Proton. No specific Proton version is required; select the tool in Steam. `--proton` is an explicit override only for direct `ovls.py launch` and `ovls.py nxm` calls — the Steam shortcut, Manager and `install.sh` do not accept it. Proton-GE and DW-Proton Latest did not show window issues in testing; Proton 11.0, Hotfix, and Experimental did. See [Launching Vortex](docs/user/usage.md#launching-vortex).
+- **OVLS Manager** (`ovls-manager.desktop`): installs or updates the OVLS Extension in the selected Vortex prefix and registers the NXM handler and desktop shortcuts in your user XDG directories; also handles verify, uninstall, and prefix selection. Name: `OVLS Manager`. Comment: `OVLS Manager (Official Vortex Linux Support)`. Installed in the applications menu only. Categories: `Utility;`.
+- **NXM handler** (`ovls-nxm.desktop`): registers the `nxm://` protocol handler so that “Download with Vortex” buttons on Nexus Mods can be passed to Vortex. For a Steam prefix it starts Vortex through Proton; for a Heroic prefix it uses the Heroic NXM handoff when Vortex is already running and the Heroic protocol handler when Vortex is not running. Name: `OVLS NXM Handler`. Installed as a hidden protocol-handler entry (`NoDisplay=true`), not shown as a regular application. Categories: `Game;`. Game Mode support is only partially verified; see [Known limitations](docs/user/limitations.md).
+- **Steam/Heroic integration and safe restore**: for a Steam prefix, OVLS stores an immutable baseline of the four shortcut fields and four Library artwork files it changes, then restores only those items on Uninstall after Steam closes. For a Heroic prefix, OVLS updates the existing Heroic sideload Vortex entry (executable/title/artwork and managed hook) and restores only OVLS-managed fields on Uninstall. User-changed fields/artwork are kept and reported; Vortex, its prefix, mods, staging and settings are not removed or rolled back. See [Installation](docs/user/installation.md) and [Usage](docs/user/usage.md).
 
 The OVLS Manager appears in the `Utility;` category of your application menu.
 
@@ -28,12 +23,12 @@ The OVLS Manager appears in the `Utility;` category of your application menu.
 
 OVLS uses a **hybrid architecture**:
 
-- **External Linux Support**: A Python-based component that handles SteamOS/Proton/prefix/filesystem/NXM tasks outside of Vortex.
-- **Vortex Extension**: A small extension loaded inside the official Vortex that handles operations requiring Vortex context (state reading, deployment-failure notifications, and the `SET_MOD_INSTALL_PATH` staging write).
+- **External Linux Support**: a Python-based component that handles Steam/Heroic detection, Proton/runner selection, prefix/filesystem/NXM tasks and desktop integration outside of Vortex.
+- **Vortex Extension**: a small extension loaded inside the official Vortex that handles operations requiring Vortex context (state reading, deployment-failure notifications, staging-path updates, and Heroic discovery snapshot apply).
 
 The two components have no IPC channel; the Extension acts only through the Vortex API.
 
-The official Vortex application files are never modified. OVLS adds its own Extension (including generated `host.json`), desktop shortcuts, an NXM handler, and launch automation around it; uninstall removes the OVLS-owned Extension files.
+The official Vortex application files are never modified. OVLS adds its own Extension (including generated `host.json`), desktop shortcuts, an NXM handler, and launch/integration automation around it; uninstall removes the OVLS-owned components.
 
 ## Requirements
 
@@ -93,7 +88,7 @@ bash install.sh verify --prefix /path/to/prefix
 bash install.sh uninstall --prefix /path/to/prefix
 ```
 
-Without `--prefix`, OVLS uses the remembered prefix, a known location, or a single Vortex installation found in Steam; if several prefixes are found, pass `--prefix` explicitly.
+Without `--prefix`, OVLS uses the remembered prefix or detects supported Vortex prefixes in Steam libraries and Heroic configuration. If exactly one supported prefix is found, OVLS selects it automatically regardless of source (Steam or Heroic). If several prefixes are found, select the required prefix in the UI or pass `--prefix` explicitly in the CLI.
 
 ## Downloading and running the installer from GitHub Releases
 

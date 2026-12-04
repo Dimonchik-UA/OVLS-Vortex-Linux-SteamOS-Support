@@ -41,7 +41,7 @@ Path resolution: determines source tree and extension tree locations for both pr
 Graphical manager (kdialog/zenity): Install / Update, Select Vortex prefix (pfx), Verify, Paths & Folders, Uninstall actions.
 
 ### `ovls.py`
-Command-line entry point: subcommands for status, discover, inspect-prefix, launch, nxm, launcher, manager, shortcuts, install-extension, remove-extension, install, verify, uninstall, package, check-fs, and diagnostics. The former `ipc` subcommand and its `ping`/`get-state`/`ipc-status` aliases were removed in OVLS 0.4.0.
+Command-line entry point: subcommands for status, discover, inspect-prefix, launch, nxm, launcher, manager, shortcuts, install-extension, remove-extension, install, verify, uninstall, package, check-fs, refresh-heroic-discovery, and diagnostics. The former `ipc` subcommand and its `ping`/`get-state`/`ipc-status` aliases were removed in OVLS 0.4.0.
 
 ### `package.py`
 Autonomous package management: stages and verifies the new source tree, backs up managed files and restores them on failure, manages MANIFEST.sha256, handles transactional install/update/verify/uninstall, and calls `installer.py` for components inside the prefix.
@@ -79,7 +79,19 @@ Read-only discovery of Heroic Games Launcher: detects native (`~/.config/heroic`
 Builds a read-only Heroic discovery snapshot (`heroic-discovery.json`) for the Vortex Extension. It collects supported GOG/Legendary candidates from Heroic configs, validates install paths and Heroic IDs, maps Linux install paths to `Z:\...` through the selected prefix `dosdevices/z:`, writes the snapshot atomically with semantic dedup, and exposes snapshot install/verify/remove helpers used by extension lifecycle and launcher refresh. It never modifies Heroic, Vortex state, Steam, or Proton.
 
 ### `heroic_shortcuts.py`
-Integration into an existing Heroic sideload Vortex entry: updates only the matching sideload entry's managed fields (executable, title, OVLS artwork), preserves unknown JSON and other entries, waits for Heroic to close before writes, stores an immutable baseline, and restores OVLS-managed fields on uninstall without overwriting user changes made after integration. No new Heroic entry is created.
+Integration into an existing Heroic sideload Vortex entry: updates only the matching sideload entry's managed fields (executable, title, OVLS artwork), preserves unknown JSON and other entries, waits for Heroic to close before writes, stores an immutable baseline, and restores OVLS-managed fields on uninstall without overwriting user changes made after integration. No new Heroic entry is created. The module coordinates the Heroic integration; process waiting, GamesConfig hook/refresher script management and artwork handling are implemented in the helper modules below and re-exported for compatibility.
+
+### `heroic_wait.py`
+Process-wait helper for Heroic integration: detects running Heroic processes and waits up to the configured timeout before OVLS writes Heroic config files. The wait is best-effort and never kills Heroic.
+
+### `heroic_hooks.py`
+Heroic GamesConfig `beforeLaunchScriptPath` integration and managed refresher script: sets or removes only the managed hook field for the selected sideload app, writes the stable OVLS refresher script atomically, keeps an immutable baseline for restore, and refuses to overwrite a user-changed hook. The refresher script runs a one-shot snapshot refresh and then starts `ovls refresh-heroic-discovery --watch` in the background; hook failures are non-fatal (`exit 0`) so Heroic launch is not blocked.
+
+### `heroic_watcher.py`
+Single-run Heroic discovery watcher: refreshes the managed `heroic-discovery.json` while Vortex runs for the selected Heroic prefix. It uses a per-prefix atomic lock, polls periodically, refreshes only on semantic snapshot changes, writes a bounded log under the OVLS state directory, exits after the configured number of missing-Vortex checks (with startup grace), and never modifies the Vortex prefix, games, mods or user settings.
+
+### `heroic_artwork.py`
+Heroic artwork handling: copies OVLS artwork into the Heroic config directory and builds the managed `file://` artwork URLs written into the sideload entry.
 
 ### `state_v2.py`
 Read-only parser of Vortex's `state.v2` in the prefix: discovers games, mods folders, mod downloads folder and game paths used by Manager's "Paths & Folders" actions. It never writes Vortex state or settings.
@@ -96,7 +108,10 @@ GitHub Releases update support for Manager: checks the public `Dimonchik-UA/Vort
 Extension manifest: id (`ovls-json-ipc-v2`, retained as the installed plugin identifier for compatibility), name, version, description.
 
 ### `index.js`
-Extension logic: initializes the extension, detects the deployment-failure notification and offers/applies the staging-folder fix through the Vortex API. It also applies Heroic discovery snapshots via `heroicDiscovery.js`: exact GOG/Epic ID match, `requiredFiles`/`pathSetManually`/already-discovered guards, `ADD_DISCOVERED_GAME` dispatch only, bounded skip logging (max 5 detailed + 1 aggregate per apply, 160-char limit, dedup across retries), and retry on `no_known_games`/`no_match` using existing watcher + bounded 30×2s interval. End-to-end runtime validation with a real Heroic-installed Epic Games or GOG title has not yet been completed. File-based JSON IPC was removed in OVLS 0.4.0.
+Extension logic: initializes the extension, detects the deployment-failure notification and offers/applies the staging-folder fix through the Vortex API. It also applies Heroic discovery snapshots via `heroicDiscovery.js`: startup apply plus periodic polling (fingerprint by `mtimeMs+size`), re-apply on snapshot change (including missing/invalid snapshot states), bounded retry on incomplete discovery, and no changes to Vortex files or settings. File-based JSON IPC was removed in OVLS 0.4.0.
+
+### `heroicDiscovery.js`
+Heroic discovery snapshot reader/apply helper used by the Extension: reads the managed `heroic-discovery.json`, validates candidate shape, matches Heroic GOG/Epic candidates to known Vortex game extensions by store ID (`queryArgs`, then `details.epicAppId/gogAppId`) and then by exact normalized name only when ID matching found no candidates, preserves guards (`pathSetManually`, already discovered, `requiredFiles`, dedup, conflicts), and dispatches `ADD_DISCOVERED_GAME` only for safe matches. It logs skips with bounded/deduplicated output and never changes Vortex files, game extensions or mod settings.
 
 ## Installer Components
 
@@ -141,6 +156,7 @@ OVLS Installer/
     │       └── shortcut_icon_original_256x256.png
     └── extension/
         ├── index.js
+        ├── heroicDiscovery.js
         └── info.json
 ```
 

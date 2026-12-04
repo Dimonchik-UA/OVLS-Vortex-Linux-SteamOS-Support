@@ -23,6 +23,7 @@ import launcher
 import manager
 import setup_ui
 import shortcuts
+import heroic_watcher
 
 DEFAULT_EXTENSION = str(layout.ROOT / layout.EXTENSION_TREE)
 
@@ -516,6 +517,13 @@ def cmd_install(args):
             with_desktop=not args.no_desktop,
             applications_dir=args.desktop_dir,
         )
+        heroic_discovery_snapshot = {"status": "skipped", "reason": "dry_run" if args.dry_run else "not_attempted"}
+        if not args.dry_run:
+            try:
+                heroic_discovery_snapshot = extension_installer.refresh_heroic_snapshot(args.prefix)
+            except Exception as exc:
+                heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
+        result["heroic_discovery_snapshot"] = heroic_discovery_snapshot
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if backup_root is not None and result.get("status") == "ok":
             package._cleanup_old_backups(args.backup_root)
@@ -541,6 +549,12 @@ def cmd_verify(args):
             with_desktop=not args.no_desktop,
             applications_dir=args.desktop_dir,
         )
+        heroic_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+        try:
+            heroic_discovery_snapshot = extension_installer.refresh_heroic_snapshot(args.prefix)
+        except Exception as exc:
+            heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
+        result["heroic_discovery_snapshot"] = heroic_discovery_snapshot
         print(json.dumps(result, indent=2, ensure_ascii=False))
         registry_state = result.get("vortex_registry", {})
         print(
@@ -596,6 +610,27 @@ def cmd_check_fs(args):
     }
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
+
+
+def cmd_refresh_heroic_discovery(args):
+    """Refresh the managed Heroic discovery snapshot, optionally watching."""
+    try:
+        prefix = Path(args.prefix).expanduser().resolve()
+    except OSError as exc:
+        print(f"Invalid prefix: {exc}", file=sys.stderr)
+        return 2
+
+    if args.watch:
+        result = heroic_watcher.watch(
+            prefix,
+            interval=args.interval,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("status") in ("stopped", "already_running") else 1
+
+    result = extension_installer.refresh_heroic_snapshot(str(prefix))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("status") in ("written", "unchanged") else 1
 
 
 def cmd_diagnostics(args):
@@ -763,6 +798,23 @@ def main():
     p = sub.add_parser("check-fs")
     p.add_argument("path")
 
+    p = sub.add_parser(
+        "refresh-heroic-discovery",
+        help="Refresh (or watch) the managed Heroic discovery snapshot",
+    )
+    p.add_argument("--prefix", required=True, help="Proton compatdata directory containing pfx/")
+    p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Keep the snapshot in sync until Vortex exits (blocking)",
+    )
+    p.add_argument(
+        "--interval",
+        type=int,
+        default=heroic_watcher.WATCH_INTERVAL_SECONDS,
+        help="Seconds between refresh passes in --watch mode",
+    )
+
     p = sub.add_parser("diagnostics")
     p.add_argument("--prefix", default=None)
 
@@ -784,6 +836,7 @@ def main():
         "uninstall": cmd_uninstall,
         "package": cmd_package,
         "check-fs": cmd_check_fs,
+        "refresh-heroic-discovery": cmd_refresh_heroic_discovery,
         "diagnostics": cmd_diagnostics,
     }
     return handlers[args.command](args)

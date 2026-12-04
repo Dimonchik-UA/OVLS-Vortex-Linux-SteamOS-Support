@@ -41,8 +41,8 @@ OVLS does not guarantee that it will continue to work with future versions of Vo
 The Vortex Extension loaded inside Vortex has limited capabilities:
 
 - It can read Vortex state and notifications by polling (within an allowlist), including the deployment-failure notification
-- It does not subscribe to Vortex events
-- It can dispatch only one Vortex action, `SET_MOD_INSTALL_PATH`, for the staging-folder fix
+- It does not subscribe to Vortex events (it emits `start-download-url` for NXM handoff and polls state via `onStateChange`)
+- It can dispatch `SET_MOD_INSTALL_PATH` for the staging-folder fix and `ADD_DISCOVERED_GAME` for safe Heroic discovery matches
 - It cannot perform system-level operations
 
 Some advanced mod management features may not be available through the extension alone.
@@ -100,13 +100,14 @@ These issues were not observed on Proton-GE Latest and DW-Proton Latest in the s
 OVLS detects Heroic installations read-only and can use Heroic configuration for prefix discovery and Heroic runner selection. However:
 
 - OVLS does not modify Heroic-installed games or their Wine prefixes. For a Heroic Vortex prefix, Install/Update may update the existing Heroic sideload Vortex entry and Uninstall restores its OVLS-managed fields from the baseline.
-- Official Vortex does not automatically detect Heroic games by default. Manual addition in Vortex remains the confirmed user path (see [Supported environment](environment.md)). OVLS 0.7.0 includes Heroic Auto Discovery (snapshot + extension apply, GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`).
+- For Heroic Auto Discovery refresh, OVLS may manage only the `beforeLaunchScriptPath` field of that Heroic Vortex sideload entry, install/remove its own managed refresher script, and run a short-lived watcher while Vortex is running for that prefix. The watcher refreshes only the managed `heroic-discovery.json` snapshot and does not modify the Vortex prefix, games, mods, Vortex settings, or Steam. Hook/startup failures are non-fatal and must not block Heroic launch.
+- Official Vortex does not automatically detect Heroic games by default. Manual addition in Vortex remains the confirmed user path (see [Supported environment](environment.md)). OVLS 0.7.0 includes Heroic Auto Discovery (snapshot + extension apply, GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`); the snapshot-refresh hook/watcher is included in 0.7.5.
 - Vortex must have a corresponding game extension for the Heroic game (e.g., a GOG or Epic game extension) for mods to be managed.
 - OVLS does not auto-add Heroic install directories to `host.json` volumes. Heroic handles Linux paths and same-volume staging for its games; OVLS staging fix still applies when Vortex reports a deployment problem.
 - Zoom Platform (experimental Heroic store) is not yet supported by OVLS discovery/parsing.
 - Only native and Flatpak Heroic installations are detected. Other installation methods (AppImage, custom paths) may not be found unless they use the standard configuration directories.
 - If both native and Flatpak Heroic are installed, games from both are merged. Duplicate games (same runner and game ID) are deduplicated.
-- End-to-end runtime validation with a real Heroic-installed Epic Games or GOG title has not yet been completed.
+- Heroic Auto Discovery has been validated end-to-end on a real installed title through Heroic; other titles may require a matching Vortex game extension.
 
 ## No automatic game detection for all games
 

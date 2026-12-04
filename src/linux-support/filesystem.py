@@ -1,4 +1,45 @@
 import os
+from pathlib import Path
+
+
+def wine_z_root(prefix_path):
+    """Host directory mapped to the prefix ``z:`` drive, or None.
+
+    Returns None on any error (missing prefix, broken symlink, permission).
+    Never raises exceptions from path resolution.
+    """
+    try:
+        prefix = Path(prefix_path).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    z_link = prefix / "pfx" / "dosdevices" / "z:"
+    try:
+        if not z_link.is_symlink():
+            return None
+        z_target = Path(os.readlink(z_link))
+        if not z_target.is_absolute():
+            z_target = z_link.parent / z_target
+        return z_target.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def wine_path_from_host(host_path, z_root):
+    """Return the Windows view of ``host_path`` through ``z_root``, or None.
+
+    Returns a Windows path like ``Z:\\path\\to\\dir`` or None if the path
+    is not under the z: drive mapping.
+    """
+    if z_root is None:
+        return None
+    try:
+        relative = Path(host_path).resolve(strict=False).relative_to(z_root)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    text = str(relative)
+    if text == ".":
+        return "Z:\\"
+    return "Z:\\" + text.replace("/", "\\")
 
 
 def check_case_sensitivity(path):

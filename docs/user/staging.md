@@ -6,7 +6,7 @@ OVLS helps by offering to move your staging folder to the correct location.
 
 ## What is staging?
 
-When you download a mod in Vortex, it is first unpacked into a staging folder. Vortex then deploys the mod files from staging into the game's folder. For some games (such as Cyberpunk 2077), mods can only be deployed if staging and the game are on the same volume, not merely on the same Wine drive letter.
+When you download a mod in Vortex, it is first unpacked into a staging folder. Vortex then deploys the mod files from staging into the game's folder. For some games, mods can only be deployed if staging and the game are on the same volume, not merely on the same Wine drive letter.
 
 ## How OVLS helps
 

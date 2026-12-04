@@ -555,3 +555,96 @@ class HeroicDiscoverySnapshotValidationTest(unittest.TestCase):
             self.assertEqual(result["status"], "invalid_managed_file")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_package_verify_refreshes_heroic_snapshot(self):
+        import extension_installer
+        import package
+
+        tmp = Path(tempfile.mkdtemp(prefix="ovls-hdisc-verify-"))
+        try:
+            prefix = tmp / "compatdata"
+            (prefix / "pfx" / "drive_c").mkdir(parents=True)
+            with mock.patch.object(package, "detect_prefix", return_value=prefix),                  mock.patch.object(package, "manifest_status", return_value={"status": "ok", "version": "0", "expected_version": "0", "missing": [], "modified": [], "unsafe": []}),                  mock.patch.object(package.shortcuts, "status", return_value={"status": "ok"}),                  mock.patch.object(package.desktop, "_wrapper_path", return_value=tmp / "ovls-nxm"),                  mock.patch.object(package, "_read_text", return_value=str(package.installed_entry_point())),                  mock.patch.object(package, "_find_extension_dir", return_value=tmp / "ext"),                  mock.patch.object(package, "_is_heroic_vortex_prefix", return_value=False),                  mock.patch.object(package.steam_shortcuts, "status", return_value={"status": "ok"}),                  mock.patch.object(package.installer, "verify", return_value={"status": "ok"}),                  mock.patch.object(extension_installer, "refresh_heroic_snapshot", return_value={"status": "unchanged", "target": "x"}) as refresh:
+                result = package.verify(prefix=str(prefix))
+            self.assertEqual(result["status"], "ok")
+            refresh.assert_called_once_with(str(prefix))
+            self.assertEqual(result.get("heroic_discovery_snapshot", {}).get("status"), "unchanged")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_package_update_refreshes_heroic_snapshot(self):
+        """Update goes through package.install(update=True) and must refresh snapshot."""
+        import extension_installer
+        import package
+
+        tmp = Path(tempfile.mkdtemp(prefix="ovls-hdisc-update-"))
+        try:
+            prefix = tmp / "compatdata"
+            (prefix / "pfx" / "drive_c").mkdir(parents=True)
+            app_root = tmp / "app"
+            app_root.mkdir()
+            (app_root / package.MANIFEST_NAME).write_text("{}", encoding="utf-8")
+            with mock.patch.object(package, "app_root", return_value=app_root), \
+                 mock.patch.object(package, "detect_prefix", return_value=prefix), \
+                 mock.patch.object(package, "_is_heroic_vortex_prefix", return_value=True), \
+                 mock.patch.object(package.heroic_shortcuts, "wait_until_closed", return_value=True), \
+                 mock.patch.object(package, "copy_tree", return_value={"status": "unchanged", "app": "x", "files": 0, "backup": None, "previous": True, "refresh": True}), \
+                 mock.patch.object(package, "save_prefix"), \
+                 mock.patch.object(package, "manifest_status", return_value={"status": "ok", "version": "0", "expected_version": "0", "missing": [], "modified": [], "unsafe": []}), \
+                 mock.patch.object(package.installer, "install", return_value={"status": "ok"}), \
+                 mock.patch.object(package.desktop, "install_handler", return_value={"status": "ok"}), \
+                 mock.patch.object(package.shortcuts, "install", return_value={"status": "ok"}), \
+                 mock.patch.object(package.steam_shortcuts, "integrate", return_value={"status": "ok"}), \
+                 mock.patch.object(extension_installer, "refresh_heroic_snapshot", return_value={"status": "written", "target": "x"}) as refresh:
+                result = package.install(prefix=str(prefix), update=True)
+            refresh.assert_called_once_with(str(prefix))
+            self.assertEqual(result.get("heroic_discovery_snapshot", {}).get("status"), "written")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_uninstall_restores_before_launch_and_removes_refresher_script(self):
+        """Uninstall delegates to heroic_shortcuts.restore (which handles hook + script cleanup)."""
+        import heroic_shortcuts
+        import package
+
+        tmp = Path(tempfile.mkdtemp(prefix="ovls-hdisc-uninstall-"))
+        try:
+            prefix = tmp / "compatdata"
+            (prefix / "pfx" / "drive_c").mkdir(parents=True)
+            isolated_data = tmp / "data"
+            env = mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(isolated_data)}, clear=False)
+            env.start()
+            self.addCleanup(env.stop)
+            script = heroic_shortcuts.refresher_script_path()
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text("#!/bin/sh\n# Managed by OVLS — do not edit.\nexit 0\n", encoding="utf-8")
+            os.chmod(script, 0o755)
+
+            restore_result = {"status": "ok", "restored": [{"app_name": "vtx1", "field": "beforeLaunchScriptPath"}]}
+            with mock.patch.object(heroic_shortcuts.desktop, "data_home", return_value=isolated_data), \
+                 mock.patch.object(package, "detect_prefix", return_value=prefix), \
+                 mock.patch.object(package.extension_installer, "is_installed", return_value=True), \
+                 mock.patch.object(package, "_is_heroic_vortex_prefix", return_value=True), \
+                 mock.patch.object(package.heroic_shortcuts, "restore", return_value=restore_result) as restore_mock, \
+                 mock.patch.object(package.installer, "uninstall", return_value={"status": "ok"}), \
+                 mock.patch.object(package, "remove_copy", return_value={"status": "ok"}), \
+                 mock.patch.object(package, "remove_user_logs", return_value={"status": "ok"}), \
+                 mock.patch.object(package, "remove_config"), \
+                 mock.patch.object(package, "_remove_owned_temp_files", return_value=0), \
+                 mock.patch.object(package, "_remove_update_cache_files", return_value=0), \
+                 mock.patch.object(package, "_remove_owned_probe_files", return_value=0), \
+                 mock.patch.object(package, "_remove_registry_backups", return_value=0), \
+                 mock.patch.object(package.desktop, "remove_mimeapps_backups", return_value=0), \
+                 mock.patch.object(package.steam_shortcuts, "cleanup_orphaned_temps", return_value=0), \
+                 mock.patch.object(package, "remove_backups", return_value=0), \
+                 mock.patch.object(package, "_remove_empty_dir", return_value=False):
+                result = package.uninstall(prefix=str(prefix))
+            restore_mock.assert_called_once()
+            self.assertEqual(restore_mock.call_args.kwargs.get("prefix"), str(prefix))
+            self.assertEqual(result.get("heroic_restore"), restore_result)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

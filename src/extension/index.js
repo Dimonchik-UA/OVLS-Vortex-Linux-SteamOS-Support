@@ -410,7 +410,11 @@ function maybeOfferStagingFix(context, hostPath) {
 let heroicDiscoveryApplied = false;
 let heroicDiscoveryWatching = false;
 let heroicDiscoveryRetryTimer = null;
+let heroicDiscoveryPollTimer = null;
+let lastHeroicDiscoveryFingerprint = null;
 let lastHeroicConflictKey = null;
+
+const HEROIC_DISCOVERY_POLL_MS = 60000;
 
 const HEROIC_CONFLICT_NOTIFICATION_ID = 'ovls-heroic-conflict';
 
@@ -481,78 +485,96 @@ function finalizeDiscoveryResult(result) {
   return !shouldRetryDiscovery(result);
 }
 
-function tryApplyHeroicDiscovery(context) {
-  if (heroicDiscoveryApplied) return;
+function stopHeroicDiscoveryRetryTimer() {
+  if (heroicDiscoveryRetryTimer !== null) {
+    clearInterval(heroicDiscoveryRetryTimer);
+    heroicDiscoveryRetryTimer = null;
+  }
+}
+
+function tryApplyHeroicDiscovery(context, options) {
+  const opts = options || {};
   if (!heroicDiscovery || typeof heroicDiscovery.applySnapshot !== 'function') return;
+
+  // Force is used by the retry loop/state watcher while discovery is still
+  // incomplete. Once finalized, replaying the same snapshot must be a no-op
+  // even via force (preserves existing retry guard semantics).
+  if (heroicDiscoveryApplied && opts.force) return;
+
+  const fpInfo = (typeof heroicDiscovery.snapshotFingerprint === 'function')
+    ? heroicDiscovery.snapshotFingerprint(opts.snapshotDir || __dirname, opts.fsApi)
+    : null;
+  const fingerprint = fpInfo && fpInfo.fingerprint ? fpInfo.fingerprint : null;
+  const fingerprintKey = fingerprint || (fpInfo && fpInfo.reason ? `__${fpInfo.reason}__` : null);
+  const changed = !!(opts.force || (fingerprintKey && fingerprintKey !== lastHeroicDiscoveryFingerprint));
+  if (!changed && heroicDiscoveryApplied) {
+    return;
+  }
+
   try {
-    const result = heroicDiscovery.applySnapshot(context);
+    const result = heroicDiscovery.applySnapshot(context, opts);
     maybeNotifyHeroicConflicts(context, result && result.conflicts);
+
     if (shouldRetryDiscovery(result)) {
-      // Defer until session.gameMode.known is populated/updated; doOnce order
-      // is not guaranteed relative to gamemode_manager. Also handles partial
-      // known where target games appear later.
+      // Snapshot was read but game discovery is incomplete; allow future
+      // retries/polls to re-apply even if fingerprint stays the same.
+      heroicDiscoveryApplied = false;
       if (!heroicDiscoveryWatching) {
         heroicDiscoveryWatching = true;
         if (context.api && typeof context.api.onStateChange === 'function') {
           context.api.onStateChange(['session', 'gameMode', 'known'], function () {
-            if (heroicDiscoveryApplied) return;
-            try {
-              const r = heroicDiscovery.applySnapshot(context);
-              if (finalizeDiscoveryResult(r)) {
-                heroicDiscoveryApplied = true;
-                maybeNotifyHeroicConflicts(context, r && r.conflicts);
-                if (heroicDiscoveryRetryTimer !== null) {
-                  clearInterval(heroicDiscoveryRetryTimer);
-                  heroicDiscoveryRetryTimer = null;
-                }
-              }
-            } catch (e) {
-              log(context, 'warn', 'heroic discovery retry failed: ' + String(e));
-            }
+            tryApplyHeroicDiscovery(context, { force: true });
           });
         }
-        // Fallback: bounded retry in case onStateChange is unavailable or
-        // known games are populated before watcher registration settles.
         let retries = 0;
+        stopHeroicDiscoveryRetryTimer();
         heroicDiscoveryRetryTimer = setInterval(function () {
           if (heroicDiscoveryApplied) {
-            clearInterval(heroicDiscoveryRetryTimer);
-            heroicDiscoveryRetryTimer = null;
+            stopHeroicDiscoveryRetryTimer();
             return;
           }
           if (retries >= 30) {
             heroicDiscoveryApplied = true;
-            clearInterval(heroicDiscoveryRetryTimer);
-            heroicDiscoveryRetryTimer = null;
-            log(context, 'info', 'heroic discovery retry limit reached (30x2s); stopping');
+            if (fingerprintKey) lastHeroicDiscoveryFingerprint = fingerprintKey;
+            stopHeroicDiscoveryRetryTimer();
+            log(context, 'info', 'heroic discovery retry limit reached (30x2s); periodic poll remains active');
             return;
           }
           retries += 1;
-          try {
-            const r = heroicDiscovery.applySnapshot(context);
-            if (finalizeDiscoveryResult(r)) {
-              heroicDiscoveryApplied = true;
-              maybeNotifyHeroicConflicts(context, r && r.conflicts);
-              clearInterval(heroicDiscoveryRetryTimer);
-              heroicDiscoveryRetryTimer = null;
-            }
-          } catch (e) {
-            // ignore, next retry
-          }
+          tryApplyHeroicDiscovery(context, { force: true });
         }, 2000);
       }
       return;
     }
+
     if (finalizeDiscoveryResult(result)) {
       heroicDiscoveryApplied = true;
+      if (fingerprintKey) lastHeroicDiscoveryFingerprint = fingerprintKey;
+      stopHeroicDiscoveryRetryTimer();
     }
   } catch (error) {
     log(context, 'warn', 'heroic discovery apply failed: ' + String(error));
   }
 }
 
+function ensureHeroicDiscoveryPolling(context) {
+  if (heroicDiscoveryPollTimer !== null) return;
+  heroicDiscoveryPollTimer = setInterval(function () {
+    try {
+      tryApplyHeroicDiscovery(context);
+    } catch (error) {
+      log(context, 'warn', 'heroic discovery poll failed: ' + String(error));
+    }
+  }, HEROIC_DISCOVERY_POLL_MS);
+  // Do not keep the Node/Vortex process alive only because of the poll.
+  if (heroicDiscoveryPollTimer && typeof heroicDiscoveryPollTimer.unref === 'function') {
+    heroicDiscoveryPollTimer.unref();
+  }
+}
+
 function applyHeroicDiscoveryOnce(context) {
   tryApplyHeroicDiscovery(context);
+  ensureHeroicDiscoveryPolling(context);
 }
 
 function pendingNxmPath(context) {
@@ -622,10 +644,10 @@ function init(context) {
     }, POLL_INTERVAL_MS);
   }, 3000);
 
-  // Architecture C stage 2: apply Heroic discovery snapshot once.
-  // context.once order is not guaranteed; if known games are not ready, retry
-  // on session.gameMode.known state changes.
-  const runHeroic = function () { tryApplyHeroicDiscovery(context); };
+  // Architecture C stage 2: apply Heroic discovery snapshot, then poll for
+  // changes every 60s (mtime/hash). Re-apply only adds new games; guards
+  // prevent duplicate/unsafe writes.
+  const runHeroic = function () { applyHeroicDiscoveryOnce(context); };
   if (typeof context.once === 'function') {
     context.once(runHeroic);
   } else {
@@ -655,13 +677,20 @@ init.resetOfferedStagingFixes = function () {
 init.heroicDiscovery = heroicDiscovery;
 init.applyHeroicDiscoveryOnce = applyHeroicDiscoveryOnce;
 init.tryApplyHeroicDiscovery = tryApplyHeroicDiscovery;
+init.ensureHeroicDiscoveryPolling = ensureHeroicDiscoveryPolling;
 init.resetHeroicDiscoveryState = function () {
   heroicDiscoveryApplied = false;
   heroicDiscoveryWatching = false;
+  lastHeroicDiscoveryFingerprint = null;
   if (heroicDiscoveryRetryTimer !== null) {
     clearInterval(heroicDiscoveryRetryTimer);
     heroicDiscoveryRetryTimer = null;
   }
+  if (heroicDiscoveryPollTimer !== null) {
+    clearInterval(heroicDiscoveryPollTimer);
+    heroicDiscoveryPollTimer = null;
+  }
+  lastHeroicConflictKey = null;
   if (heroicDiscovery && typeof heroicDiscovery.resetLogState === 'function') {
     heroicDiscovery.resetLogState();
   }

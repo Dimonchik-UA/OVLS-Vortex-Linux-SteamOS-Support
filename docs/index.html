@@ -33,7 +33,7 @@
   <main>
     <div class="eyebrow">Independent open-source project</div>
     <h1>OVLS</h1>
-    <p class="lead"><strong>Linux Support for Official Vortex.</strong> OVLS adds SteamOS/Linux integration that helps run the official Windows version of Vortex Mod Manager through Proton.</p>
+    <p class="lead"><strong>Linux Support for Official Vortex.</strong> OVLS adds SteamOS/Linux integration that helps run the official Windows version of Vortex Mod Manager through Proton, including setups where Vortex is managed through Steam or Heroic Games Launcher.</p>
 
     <div class="actions">
       <a class="button primary" href="https://github.com/Dimonchik-UA/Vortex-Linux-Support/releases/latest">Download latest release</a>
@@ -43,10 +43,11 @@
     <section class="panel">
       <h2>What OVLS provides</h2>
       <ul>
-        <li>Launches the official Vortex application through the Proton tool selected for its Steam prefix.</li>
-        <li>Integrates <code>nxm://</code> links, so Nexus Mods download links can open in Vortex.</li>
-        <li>Installs a separate Vortex Extension for Linux-related staging-folder support.</li>
-        <li>Includes OVLS Manager for installation, updates, verification, prefix selection and removal.</li>
+        <li>Detects Vortex prefixes in Steam libraries and Heroic Games Launcher configuration, then launches the official Vortex application through the selected Proton/runner.</li>
+        <li>Integrates <code>nxm://</code> links, so Nexus Mods download links can be passed to Vortex (Steam prefix via Proton; Heroic prefix via Heroic handoff when available).</li>
+        <li>Installs a separate Vortex Extension for Linux-related staging-folder support and safe Heroic discovery snapshot apply.</li>
+        <li>Provides Steam/Heroic integration around Vortex: desktop/handler setup, and safe restore of only OVLS-managed Steam shortcut/artwork or Heroic sideload entry fields on uninstall.</li>
+        <li>Includes OVLS Manager for installation, updates, verification, diagnostics, prefix selection and removal.</li>
       </ul>
       <p>OVLS is a separate compatibility layer. It does not modify the official Vortex application files or replace Vortex. It installs and manages its own Extension and desktop integration.</p>
     </section>

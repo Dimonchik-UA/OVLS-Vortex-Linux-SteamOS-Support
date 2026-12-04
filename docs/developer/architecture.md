@@ -32,8 +32,8 @@ Responsible for:
 
 - Initialization
 - Reading the Vortex state needed for staging detection
-- Polling of Vortex state and notifications for the deployment-failure case (no event subscription)
-- One permitted Vortex action: `SET_MOD_INSTALL_PATH` for the staging folder
+- Polling of Vortex state and notifications for the deployment-failure case (no Vortex event subscription)
+- Permitted Vortex actions: `SET_MOD_INSTALL_PATH` for the staging folder and `ADD_DISCOVERED_GAME` for safe Heroic discovery matches
 
 The extension does **not** perform system-level operations.
 

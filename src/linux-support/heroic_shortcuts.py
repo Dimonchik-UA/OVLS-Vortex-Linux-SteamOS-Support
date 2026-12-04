@@ -21,35 +21,47 @@ Safety model follows steam_shortcuts.py principles:
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import desktop
 import heroic
+import heroic_artwork
+import heroic_hooks
+import heroic_wait
+
+# Re-export for backward compatibility
+HEROIC_WAIT_SECONDS = heroic_wait.HEROIC_WAIT_SECONDS
+HEROIC_POLL_SECONDS = heroic_wait.HEROIC_POLL_SECONDS
+heroic_running = heroic_wait.heroic_running
+wait_until_closed = heroic_wait.wait_until_closed
+refresher_script_path = heroic_hooks.refresher_script_path
+write_refresher_script = heroic_hooks.write_refresher_script
+remove_refresher_script = heroic_hooks.remove_refresher_script
+# Internal aliases so remaining call sites in this module keep working after
+# the GamesConfig helpers moved to heroic_hooks.
+_get_gamesconfig_path = heroic_hooks._get_gamesconfig_path
+_read_game_config_data = heroic_hooks._read_game_config_data
+_get_before_launch_script_path = heroic_hooks._get_before_launch_script_path
+_set_before_launch_script_path = heroic_hooks._set_before_launch_script_path
+_ensure_ovls_bin = heroic_hooks._ensure_ovls_bin
+# Artwork aliases (re-export + internal call sites).
+ARTWORK_FIELDS = heroic_artwork.ARTWORK_FIELDS
+_artwork_source_dir = heroic_artwork._artwork_source_dir
+_artwork_sources = heroic_artwork._artwork_sources
+_file_url = heroic_artwork._file_url
+_heroic_art_dir = heroic_artwork._heroic_art_dir
+_install_artwork = heroic_artwork._install_artwork
+_desired_art_urls = heroic_artwork._desired_art_urls
 
 APP_DIR = "ovls"
 BASELINE_NAME = "heroic-shortcut-baseline.json"
-HEROIC_WAIT_SECONDS = 300
-HEROIC_POLL_SECONDS = 2
 SHORTCUT_TITLE = "Vortex (OVLS)"
-
-# Managed artwork fields. Only fields confirmed by current Heroic GameInfo/types
-# (src/common/types.ts: art_cover, art_square, art_icon, art_logo, art_background)
-# and suitable for available OVLS assets are written.
-ARTWORK_FIELDS = {
-    "art_cover": "library_grid_600x900.png",
-    "art_square": "shortcut_icon_original_256x256.png",
-    "art_background": "library_hero_3840x1240.png",
-    "art_icon": "ovls.png",
-}
 
 VORTEX_EXE_REL = Path("pfx") / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
 SETUP_BASENAME_RE = re.compile(r"^vortex.*setup.*\.exe$", re.IGNORECASE)
@@ -108,107 +120,27 @@ def _write_json(path, payload):
 
 
 def _heroic_running():
-    """Check if Heroic launcher process appears running.
-
-    Returns True/False when state is known, None when state cannot be determined.
-    """
-    try:
-        proc = subprocess.run(
-            ["ps", "-eo", "args="],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for line in (proc.stdout or "").splitlines():
-        raw = line.strip()
-        low = raw.lower()
-        if "heroic" not in low:
-            continue
-        # Ignore our own code/tests and project paths.
-        if any(token in low for token in (
-            "heroic_shortcuts.py", "heroic_discovery.py", "heroic.py",
-            "test_heroic", "ovls-heroic", "/linux-support/heroic",
-        )):
-            continue
-        # Flatpak/native Heroic app indicators.
-        if "com.heroicgameslauncher.hgl" in low:
-            return True
-        if "heroicgameslauncher" in low:
-            return True
-        # Common executable names: heroic, heroic-bin, AppRun in heroic app.
-        if re.search(r"(^|[\s/])(heroic|heroic-bin)(\s|$)", raw, re.IGNORECASE):
-            # Avoid matching legendary/nile helpers or unrelated "heroic" words.
-            if "legendary" in low or "nile" in low or "gogdl" in low:
-                continue
-            return True
-    return False
-
-
-def heroic_running():
-    running = _heroic_running()
-    return True if running is None else running
-
-
-def wait_until_closed(timeout=HEROIC_WAIT_SECONDS):
-    """Wait for Heroic to close; same polling principle as Steam wait.
-
-    timeout=None means wait without time limit. Raises RuntimeError when Heroic
-    state cannot be determined safely.
-    """
-    running = _heroic_running()
-    if running is None:
-        raise RuntimeError("heroic_state_unknown")
-    if not running:
-        return True
-    deadline = None if timeout is None else time.monotonic() + timeout
-    while True:
-        running = _heroic_running()
-        if running is None:
-            raise RuntimeError("heroic_state_unknown")
-        if not running:
-            return True
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            time.sleep(min(HEROIC_POLL_SECONDS, remaining))
-        else:
-            time.sleep(HEROIC_POLL_SECONDS)
+    """Delegate to heroic_wait for backward compatibility."""
+    return heroic_wait._heroic_running()
 
 
 def _heroic_config_dirs(config_dir=None):
+    """Return list of Heroic config directories (native and/or flatpak)."""
     if config_dir is not None:
         p = Path(config_dir).expanduser()
         return [p] if p.is_dir() else []
+
+    # Delegate discovery to heroic.find_all_heroic_configs (native + flatpak).
     dirs = []
     seen = set()
-    candidates = []
-    if hasattr(heroic, "find_all_heroic_configs"):
-        try:
-            for cfg in heroic.find_all_heroic_configs() or []:
-                p = cfg.get("path") if isinstance(cfg, dict) else cfg
-                if p:
-                    candidates.append(Path(p))
-        except Exception:
-            candidates = []
-    if not candidates:
-        for attr in ("_native_config_candidates", "_flatpak_config_candidates"):
-            fn = getattr(heroic, attr, None)
-            if callable(fn):
-                try:
-                    candidates.extend(fn())
-                except Exception:
-                    pass
-    if not candidates:
-        # Conservative defaults
-        candidates = [
-            Path.home() / ".config" / "heroic",
-            Path.home() / ".var" / "app" / "com.heroicgameslauncher.hgl" / "config" / "heroic",
-        ]
+    try:
+        candidates = [cfg.get("path") if isinstance(cfg, dict) else cfg
+                      for cfg in (heroic.find_all_heroic_configs() or [])]
+    except Exception:
+        candidates = []
     for p in candidates:
+        if not p:
+            continue
         p = Path(p)
         try:
             rp = p.expanduser().resolve()
@@ -285,30 +217,7 @@ def _installed_vortex_exe_for_game(config_dir, app_name):
     return None, str(prefix)
 
 
-def _artwork_source_dir():
-    # Prefer installed layout: <...>/linux-support/assets
-    here = Path(__file__).resolve().parent
-    return here / "assets"
-
-
-def _artwork_sources():
-    src_dir = _artwork_source_dir()
-    sources = {}
-    for field, filename in ARTWORK_FIELDS.items():
-        p = src_dir / filename
-        if not p.is_file():
-            steam_p = src_dir / "steam-artwork" / filename
-            if steam_p.is_file():
-                p = steam_p
-        if p.is_file():
-            sources[field] = p
-    return sources
-
-
-def _file_url(path):
-    # Heroic accepts file:// URLs for local art; keep absolute path.
-    p = Path(path).expanduser().resolve()
-    return "file://" + p.as_posix()
+# Artwork helpers live in heroic_artwork; names are re-exported below.
 
 
 def _candidate_for_game(config_dir, library_path, game, index):
@@ -386,81 +295,169 @@ def _save_baseline(baseline):
     _write_json(baseline_path(), baseline)
 
 
-def _heroic_art_dir(config_dir):
-    return Path(config_dir).expanduser() / "ovls-assets"
+# GamesConfig helpers and refresher script live in heroic_hooks; the names are
+# re-exported at the top of this module for backward compatibility.
 
 
-def _install_artwork(config_dir):
-    """Copy OVLS art into Heroic config dir so Flatpak/sandboxed Heroic can read it."""
-    sources = _artwork_sources()
-    if not sources:
-        return {}
-    target_dir = _heroic_art_dir(config_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    urls = {}
-    for field, src in sources.items():
-        filename = ARTWORK_FIELDS.get(field) or src.name
-        target = target_dir / filename
-        try:
-            same = target.is_file() and target.read_bytes() == src.read_bytes()
-        except OSError:
-            same = False
-        if not same:
-            tmp = target.with_name(".ovls-art-" + target.name + ".tmp")
-            try:
-                shutil.copy2(src, tmp)
-                os.replace(tmp, target)
-            finally:
+def refresher_hook_active_for_prefix(prefix):
+    """Return True when any GamesConfig entry for ``prefix`` points at the
+    OVLS-managed refresher script.
+
+    Used by the launcher to decide whether to start the watcher.
+    """
+    script = str(refresher_script_path())
+    if not script:
+        return False
+    try:
+        candidates, _errors = _find_candidates()
+    except Exception:
+        return False
+    for cand in candidates:
+        if not _match_prefix(cand, prefix):
+            continue
+        current = _get_before_launch_script_path(cand.get("config_dir"), cand.get("app_name"))
+        if current and current.strip() == script:
+            return True
+    return False
+
+
+def _capture_before_launch_baseline(config_dir, library_path, app_name, game):
+    """Capture baseline value of beforeLaunchScriptPath for restore.
+
+    Stores the original (pre-OVLS) GamesConfig field under the existing
+    baseline entry; saves baseline to disk. If the GamesConfig field was
+    absent (no value before OVLS), the baseline records
+    ``present=False`` so restore can delete the field again.
+    """
+    baseline, err = _load_baseline()
+    if err:
+        return None, err
+    if baseline is None:
+        baseline = {"version": 1, "entries": {}}
+    key = _baseline_key(config_dir, app_name, library_path)
+    if key not in baseline["entries"]:
+        # The standard baseline entry is owned by _capture_baseline; create
+        # a minimal placeholder so we can record GamesConfig info now.
+        baseline["entries"][key] = {
+            "config_dir": str(Path(config_dir).expanduser().resolve()),
+            "library_path": str(Path(library_path).expanduser().resolve()),
+            "app_name": app_name,
+            "fields": {},
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    entry = baseline["entries"][key]
+    fields = entry.setdefault("fields", {})
+    if "beforeLaunchScriptPath" in fields:
+        return entry, None
+    current = _get_before_launch_script_path(config_dir, app_name)
+    if current and current.strip():
+        fields["beforeLaunchScriptPath"] = {
+            "present": True,
+            "value": _encode(current.encode("utf-8")),
+        }
+    else:
+        fields["beforeLaunchScriptPath"] = {"present": False, "value": None}
+    entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        _save_baseline(baseline)
+    except OSError as exc:
+        return None, f"baseline_write_failed:{exc}"
+    return entry, None
+
+
+def _restore_managed_hook(cand):
+    """Remove an OVLS-owned hook, restoring the pre-OVLS value if known.
+
+    Used when Flatpak access cannot be granted: leaving our path in
+    ``beforeLaunchScriptPath`` would abort every Heroic launch with ENOENT.
+    """
+    script = str(refresher_script_path())
+    current = _get_before_launch_script_path(cand["config_dir"], cand["app_name"])
+    if not current or current.strip() != script:
+        return False
+    value = ""
+    try:
+        baseline, err = _load_baseline()
+    except Exception:
+        baseline, err = None, "baseline_error"
+    if not err and isinstance(baseline, dict):
+        entry = (baseline.get("entries") or {}).get(
+            _baseline_key(cand["config_dir"], cand["app_name"], cand["library_path"])
+        )
+        if isinstance(entry, dict):
+            field = (entry.get("fields") or {}).get("beforeLaunchScriptPath")
+            if isinstance(field, dict) and field.get("present") and field.get("value"):
                 try:
-                    if tmp.exists():
-                        tmp.unlink()
-                except OSError:
-                    pass
-        urls[field] = _file_url(target)
-    return urls
+                    value = _decode(field["value"]).decode("utf-8")
+                except Exception:
+                    value = ""
+    _set_before_launch_script_path(cand["config_dir"], cand["app_name"], value)
+    return True
 
 
-def _desired_art_urls(config_dir=None, install=False):
-    if config_dir:
-        target_dir = _heroic_art_dir(config_dir)
-        urls = {}
-        for field, filename in ARTWORK_FIELDS.items():
-            src_dir = _artwork_source_dir()
-            src = src_dir / filename
-            if not src.is_file():
-                src = src_dir / "steam-artwork" / filename
-            if src.is_file():
-                urls[field] = _file_url(target_dir / filename)
-        if install:
-            _install_artwork(config_dir)
-        return urls
-    urls = {}
-    for field, src in _artwork_sources().items():
-        urls[field] = _file_url(src)
-    return urls
+def _install_refresher_hook(cand, *, set_hook=True, capture_baseline=False, prefix=None):
+    """Ensure Flatpak access, refresher script and (optionally) the hook.
+
+    Returns ``(status, reason)`` with status ``ok``, ``skipped`` or
+    ``failed``. When Flatpak access cannot be granted, an OVLS-owned hook is
+    removed so Heroic never tries to execute an unreachable script.
+    """
+    ok, reason = heroic_hooks.ensure_flatpak_filesystem_access(cand.get("config_dir"))
+    if not ok:
+        _restore_managed_hook(cand)
+        return "skipped", reason
+    if not write_refresher_script(prefix=prefix or cand.get("wine_prefix")):
+        return "failed", "refresher_script_write_failed"
+    if not set_hook:
+        return "ok", None
+    if capture_baseline:
+        _entry, berr = _capture_before_launch_baseline(
+            cand["config_dir"], cand["library_path"], cand["app_name"], None
+        )
+        if berr:
+            return "failed", berr
+    if not _set_before_launch_script_path(
+        cand["config_dir"], cand["app_name"], str(refresher_script_path())
+    ):
+        return "failed", "before_launch_script_write_failed"
+    return "ok", None
 
 
 def _managed_fields():
     return ["install.executable", "title", *ARTWORK_FIELDS.keys()]
 
 
-def _field_present(game, field):
+def _is_gamesconfig_field(field):
+    return field == "beforeLaunchScriptPath"
+
+
+def _field_present(game, field, *, config_dir=None, app_name=None):
     if field == "install.executable":
         install = game.get("install")
         return isinstance(install, dict) and "executable" in install
+    if _is_gamesconfig_field(field):
+        if not config_dir or not app_name:
+            return False
+        v = _get_before_launch_script_path(config_dir, app_name)
+        return bool(v and v.strip())
     return field in game
 
 
-def _field_value(game, field):
+def _field_value(game, field, *, config_dir=None, app_name=None):
     if field == "install.executable":
         install = game.get("install")
         if isinstance(install, dict):
             return install.get("executable")
         return None
+    if _is_gamesconfig_field(field):
+        if not config_dir or not app_name:
+            return None
+        v = _get_before_launch_script_path(config_dir, app_name)
+        return v
     return game.get(field)
 
 
-def _set_field(game, field, value):
+def _set_field(game, field, value, *, config_dir=None, app_name=None):
     if field == "install.executable":
         install = game.get("install")
         if not isinstance(install, dict):
@@ -468,14 +465,43 @@ def _set_field(game, field, value):
             game["install"] = install
         install["executable"] = value
         return
+    if _is_gamesconfig_field(field):
+        if config_dir and app_name:
+            _set_before_launch_script_path(config_dir, app_name, value or "")
+        return
     game[field] = value
 
 
-def _del_field(game, field):
+def _del_field(game, field, *, config_dir=None, app_name=None):
     if field == "install.executable":
         install = game.get("install")
         if isinstance(install, dict) and "executable" in install:
             del install["executable"]
+        return
+    if _is_gamesconfig_field(field):
+        # Remove field by writing empty and then stripping from GamesConfig.
+        if config_dir and app_name:
+            _set_before_launch_script_path(config_dir, app_name, "")
+            try:
+                path = _get_gamesconfig_path(config_dir, app_name)
+                if path and path.is_file():
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    section = data.get(app_name, {})
+                    if isinstance(section, dict) and "beforeLaunchScriptPath" in section:
+                        del section["beforeLaunchScriptPath"]
+                        payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+                        tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+                        try:
+                            tmp.write_text(payload, encoding="utf-8")
+                            os.replace(tmp, path)
+                        finally:
+                            if tmp.exists():
+                                try:
+                                    tmp.unlink()
+                                except OSError:
+                                    pass
+            except (OSError, ValueError, json.JSONDecodeError):
+                pass
         return
     if field in game:
         del game[field]
@@ -489,11 +515,44 @@ def _capture_baseline(config_dir, library_path, app_name, game):
         baseline = {"version": 1, "entries": {}}
     key = _baseline_key(config_dir, app_name, library_path)
     if key in baseline["entries"]:
-        return baseline["entries"][key], None
+        entry = baseline["entries"][key]
+        if not isinstance(entry, dict):
+            entry = {}
+            baseline["entries"][key] = entry
+        fields = entry.setdefault("fields", {})
+        if not isinstance(fields, dict):
+            fields = {}
+            entry["fields"] = fields
+        changed = False
+        for field in _managed_fields():
+            if field in fields:
+                continue
+            present = _field_present(
+                game, field, config_dir=config_dir, app_name=app_name
+            )
+            value = _field_value(
+                game, field, config_dir=config_dir, app_name=app_name
+            )
+            fields[field] = {
+                "present": bool(present),
+                "value": _encode(str(value).encode("utf-8")) if present and value is not None else None,
+            }
+            changed = True
+        if changed:
+            entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+            try:
+                _save_baseline(baseline)
+            except OSError as exc:
+                return None, f"baseline_write_failed:{exc}"
+        return entry, None
     fields = {}
     for field in _managed_fields():
-        present = _field_present(game, field)
-        value = _field_value(game, field)
+        present = _field_present(
+            game, field, config_dir=config_dir, app_name=app_name
+        )
+        value = _field_value(
+            game, field, config_dir=config_dir, app_name=app_name
+        )
         fields[field] = {
             "present": bool(present),
             "value": _encode(str(value).encode("utf-8")) if present and value is not None else None,
@@ -551,6 +610,7 @@ def _result_base():
         "backup": None,
         "baseline": None,
         "artwork": {},
+        "hook": None,
     }
 
 
@@ -650,6 +710,17 @@ def integrate(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_
     result["library_path"] = cand["library_path"]
     result["config_dir"] = cand["config_dir"]
 
+    # Fail-safe for an already-installed OVLS hook: verify that Flatpak Heroic
+    # can still reach the script. If not, remove our hook so launches do not
+    # abort with ENOENT (auto-refresh is lost, launch is preserved).
+    _current_hook = _get_before_launch_script_path(cand["config_dir"], cand["app_name"])
+    if (not dry_run and _current_hook
+            and _current_hook.strip() == str(refresher_script_path())):
+        _access_ok, _access_reason = heroic_hooks.ensure_flatpak_filesystem_access(cand["config_dir"])
+        if not _access_ok:
+            _restore_managed_hook(cand)
+            result["hook"] = {"status": "skipped", "reason": _access_reason}
+
     lib_path = Path(cand["library_path"])
     data, err = _load_library(lib_path)
     if err:
@@ -696,6 +767,26 @@ def integrate(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_
                 already_ok = False
                 break
         if already_ok:
+            # Ensure refresher hook/script exist without overwriting user values.
+            current_bl = _get_before_launch_script_path(cand["config_dir"], cand["app_name"])
+            hook_needs = not current_bl or not current_bl.strip()
+            script_needs = not refresher_script_path().is_file()
+            if hook_needs or script_needs:
+                if dry_run:
+                    result["status"] = "would_change"
+                    result["changed"] = True
+                    result["changes"] = ["beforeLaunchScriptPath"] if hook_needs else ["refresher_script"]
+                    return result
+                hook_status, hook_reason = _install_refresher_hook(
+                    cand, set_hook=hook_needs, capture_baseline=hook_needs,
+                    prefix=prefix,
+                )
+                if hook_status == "failed":
+                    result["status"] = "attention_required"
+                    result["reason"] = hook_reason
+                    return result
+                if hook_status == "skipped":
+                    result["hook"] = {"status": "skipped", "reason": hook_reason}
             result["status"] = "ok"
             result["reason"] = "already_integrated"
             return result
@@ -712,6 +803,25 @@ def integrate(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_
             changes[field] = url
 
     if not changes:
+        current_bl = _get_before_launch_script_path(cand["config_dir"], cand["app_name"])
+        hook_needs = not current_bl or not current_bl.strip()
+        script_needs = not refresher_script_path().is_file()
+        if hook_needs or script_needs:
+            if dry_run:
+                result["status"] = "would_change"
+                result["changed"] = True
+                result["changes"] = ["beforeLaunchScriptPath"] if hook_needs else ["refresher_script"]
+                return result
+            hook_status, hook_reason = _install_refresher_hook(
+                cand, set_hook=hook_needs, capture_baseline=hook_needs,
+                prefix=prefix,
+            )
+            if hook_status == "failed":
+                result["status"] = "attention_required"
+                result["reason"] = hook_reason
+                return result
+            if hook_status == "skipped":
+                result["hook"] = {"status": "skipped", "reason": hook_reason}
         result["status"] = "ok"
         result["reason"] = "already_integrated"
         return result
@@ -729,15 +839,44 @@ def integrate(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_
         return result
     result["baseline"] = "present"
 
-    # Copy art into Heroic config dir so sandboxed Heroic can read it.
-    _desired_art_urls(cand["config_dir"], install=True)
+    # Capture beforeLaunchScriptPath baseline from GamesConfig.
+    # Only capture if the field exists and is non-empty.
+    _bl_entry, _bl_err = _capture_before_launch_baseline(
+        cand["config_dir"], cand["library_path"], cand["app_name"], game
+    )
+    if _bl_err:
+        result["status"] = "attention_required"
+        result["reason"] = _bl_err
+        return result
 
-    backup = _backup_file(lib_path, stamp)
-    result["backup"] = backup
-    for field, value in changes.items():
-        _set_field(game, field, value)
+    # Ensure Flatpak access and (re)create the stable refresher script before
+    # pointing Heroic at it — Heroic aborts the launch when the script path is
+    # unreachable, so both the override and the script must be ready first.
+    current_bl = _get_before_launch_script_path(cand["config_dir"], cand["app_name"])
+    hook_prev = current_bl
+    hook_needs = not current_bl or not current_bl.strip()
+    hook_changed = False
+    hook_status, hook_reason = _install_refresher_hook(
+        cand, set_hook=hook_needs, capture_baseline=False, prefix=prefix,
+    )
+    if hook_status == "failed":
+        result["status"] = "attention_required"
+        result["reason"] = hook_reason
+        return result
+    if hook_status == "skipped":
+        result["hook"] = {"status": "skipped", "reason": hook_reason}
+    elif hook_needs:
+        hook_changed = True
 
     try:
+        # Copy art into Heroic config dir so sandboxed Heroic can read it.
+        _desired_art_urls(cand["config_dir"], install=True)
+
+        backup = _backup_file(lib_path, stamp)
+        result["backup"] = backup
+        for field, value in changes.items():
+            _set_field(game, field, value)
+
         payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         _write_atomic(lib_path, payload)
         # Verify
@@ -764,6 +903,12 @@ def integrate(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_
             if vgame.get(field) != url:
                 raise ValueError(f"art_not_applied:{field}")
     except Exception as exc:
+        if hook_changed:
+            try:
+                prev = hook_prev if isinstance(hook_prev, str) and hook_prev.strip() else ""
+                _set_before_launch_script_path(cand["config_dir"], cand["app_name"], prev)
+            except Exception:
+                pass
         result["status"] = "attention_required"
         result["reason"] = f"write_failed:{exc}"
         return result
@@ -774,8 +919,8 @@ def integrate(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_
     return result
 
 
-def _current_managed_value(game, field):
-    return _field_value(game, field)
+def _current_managed_value(game, field, *, config_dir=None, app_name=None):
+    return _field_value(game, field, config_dir=config_dir, app_name=app_name)
 
 
 def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WAIT_SECONDS, config_dir=None):
@@ -883,6 +1028,8 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
         ovls_values["title"] = SHORTCUT_TITLE
         for f, v in desired_art.items():
             ovls_values[f] = v
+        # OVLS-managed value for beforeLaunchScriptPath is the stable refresher path.
+        ovls_values["beforeLaunchScriptPath"] = str(refresher_script_path())
 
         changes = []
         for field, info in fields.items():
@@ -896,7 +1043,9 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
                     original_value = base64.b64decode(original_raw.encode("ascii")).decode("utf-8")
                 except Exception:
                     original_value = None
-            current = _current_managed_value(game, field)
+            current = _current_managed_value(
+                game, field, config_dir=cfg_dir, app_name=app_name,
+            )
             ovls_val = ovls_values.get(field)
             # Only restore if current still equals OVLS-managed value.
             if ovls_val is not None and current == ovls_val:
@@ -917,11 +1066,25 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
             continue
 
         backup = _backup_file(lib_path, stamp)
+        gc_path = _get_gamesconfig_path(cfg_dir, app_name)
+        gc_backup = None
+        if gc_path and any(_is_gamesconfig_field(f) for f, _, _ in changes):
+            try:
+                if Path(gc_path).is_file():
+                    gc_backup = _backup_file(Path(gc_path), stamp)
+            except Exception:
+                gc_backup = None
         for field, original_present, original_value in changes:
             if original_present:
-                _set_field(game, field, original_value)
+                _set_field(
+                    game, field, original_value,
+                    config_dir=cfg_dir, app_name=app_name,
+                )
             else:
-                _del_field(game, field)
+                _del_field(
+                    game, field,
+                    config_dir=cfg_dir, app_name=app_name,
+                )
         try:
             payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             _write_atomic(lib_path, payload)
@@ -936,29 +1099,125 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
             if vgame is None:
                 raise ValueError("entry_missing_after_write")
             for field, original_present, original_value in changes:
-                cur = _current_managed_value(vgame, field)
+                cur = _current_managed_value(
+                    vgame, field, config_dir=cfg_dir, app_name=app_name,
+                )
                 if original_present:
                     if cur != original_value:
                         raise ValueError(f"restore_not_applied:{field}")
                 else:
-                    if _field_present(vgame, field):
+                    if _field_present(
+                        vgame, field, config_dir=cfg_dir, app_name=app_name,
+                    ):
                         raise ValueError(f"restore_not_applied:{field}")
         except Exception as exc:
+            if gc_backup and gc_path:
+                try:
+                    shutil.copy2(gc_backup, gc_path)
+                except Exception:
+                    pass
             result["unrestored"].append({"app_name": app_name, "reason": str(exc), "backup": backup})
             continue
 
         result["restored"].extend([{"app_name": app_name, "field": f} for f, _, _ in changes])
         any_changed = True
 
+        # beforeLaunchScriptPath is now handled by the same managed-fields
+        # flow (field "beforeLaunchScriptPath" via GamesConfig); no extra block.
+
     if result["unrestored"]:
         result["status"] = "attention_required"
         result["reason"] = "partial_restore"
     elif any_changed:
-        result["status"] = "ok"
+        result["status"] = "would_change" if dry_run else "ok"
+        if dry_run:
+            result["changed"] = True
     else:
         result["status"] = "skipped"
         result["reason"] = result["reason"] or "nothing_to_restore"
+
+    # Remove the managed refresher script only when no managed hook still
+    # points at it (i.e. every entry was restored or never hooked).
+    if not dry_run and not result["unrestored"]:
+        if _remove_refresher_if_unused():
+            _remove_flatpak_override_if_unused()
+        # Remove OVLS-managed artwork copies from Heroic config dirs.
+        baseline, err = _load_baseline()
+        entries = baseline.get("entries") if (not err and isinstance(baseline, dict)) else None
+        if isinstance(entries, dict):
+            for bentry in entries.values():
+                if isinstance(bentry, dict) and bentry.get("config_dir"):
+                    _remove_owned_art_dir(bentry["config_dir"])
     return result
+
+
+def _remove_refresher_if_unused():
+    """Delete the refresher script when no GamesConfig entry references it."""
+    script = str(refresher_script_path())
+    baseline, err = _load_baseline()
+    if err or not isinstance(baseline, dict):
+        return False
+    entries = baseline.get("entries")
+    if not isinstance(entries, dict):
+        return False
+    for bentry in entries.values():
+        if not isinstance(bentry, dict):
+            continue
+        cfg_dir = bentry.get("config_dir")
+        app_name = bentry.get("app_name")
+        if not cfg_dir or not app_name:
+            continue
+        current = _get_before_launch_script_path(cfg_dir, app_name)
+        if current and current.strip() == script:
+            return False
+    return remove_refresher_script()
+
+
+def _remove_flatpak_override_if_unused():
+    """Remove the narrow Flatpak filesystem override after restore/uninstall."""
+    baseline, err = _load_baseline()
+    if err or not isinstance(baseline, dict):
+        return
+    entries = baseline.get("entries")
+    if not isinstance(entries, dict):
+        return
+    for bentry in entries.values():
+        if not isinstance(bentry, dict):
+            continue
+        cfg_dir = bentry.get("config_dir")
+        if cfg_dir and heroic_hooks.is_flatpak_config(cfg_dir):
+            heroic_hooks.remove_flatpak_filesystem_access(cfg_dir)
+
+
+def _remove_owned_art_dir(config_dir):
+    """Remove OVLS-managed artwork files from Heroic config dir (best-effort)."""
+    try:
+        art_dir = _heroic_art_dir(config_dir)
+    except Exception:
+        return
+    if not art_dir.is_dir() or art_dir.is_symlink():
+        return
+    owned = set(ARTWORK_FIELDS.values())
+    for name in owned:
+        p = art_dir / name
+        try:
+            if p.exists() and not p.is_symlink() and p.is_file():
+                p.unlink()
+        except OSError:
+            pass
+    try:
+        for p in art_dir.glob('.ovls-art-*.tmp'):
+            try:
+                if p.is_file() and not p.is_symlink():
+                    p.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+    try:
+        art_dir.rmdir()
+    except OSError:
+        pass
 
 
 def status(prefix=None, config_dir=None):

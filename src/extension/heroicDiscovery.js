@@ -47,6 +47,27 @@ function snapshotPath(dir) {
   return path.join(dir || __dirname, SNAPSHOT_FILE);
 }
 
+function snapshotFingerprint(dir, fsApi) {
+  const f = fsApi || fs;
+  const file = snapshotPath(dir);
+  try {
+    if (!f.existsSync(file)) return { exists: false, fingerprint: null, reason: 'missing' };
+    const stat = f.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return { exists: true, fingerprint: null, reason: 'invalid_type' };
+    }
+    // mtimeMs+size is sufficient for change detection; content is still
+    // semantically validated by readSnapshot/applySnapshot.
+    return {
+      exists: true,
+      fingerprint: String(stat.mtimeMs) + ':' + String(stat.size),
+      reason: null,
+    };
+  } catch (e) {
+    return { exists: false, fingerprint: null, reason: 'stat_error' };
+  }
+}
+
 function readSnapshot(dir, fsApi) {
   const f = fsApi || fs;
   const file = snapshotPath(dir);
@@ -158,6 +179,68 @@ function indexKnownByStoreId(knownGames, getGame) {
   return index;
 }
 
+// Fallback for game extensions whose live IGame has no queryArgs but the
+// stored known-game entry carries details.epicAppId / details.gogAppId.
+const STORED_APPID_FIELDS = { gog: 'gogAppId', epic: 'epicAppId' };
+
+function indexKnownByStoredAppId(knownGames) {
+  const index = {};
+  for (const game of knownGames) {
+    const gameId = normalizeId(safeGet(game, 'id'));
+    if (!gameId) continue;
+    const details = safeGet(game, 'details');
+    if (!details || typeof details !== 'object') continue;
+    for (const store of Object.keys(STORED_APPID_FIELDS)) {
+      const raw = safeGet(details, STORED_APPID_FIELDS[store]);
+      const ids = Array.isArray(raw) ? raw : [raw];
+      for (const item of ids) {
+        const id = normalizeId(item);
+        if (!id) continue;
+        const key = store + '\u0000' + id;
+        if (!index[key]) index[key] = [];
+        if (index[key].indexOf(gameId) === -1) index[key].push(gameId);
+      }
+    }
+  }
+  return index;
+}
+
+function normalizeGameName(name) {
+  if (typeof name !== 'string') return null;
+  const normalized = name.trim().toLowerCase().replace(/\s+/g, ' ');
+  return normalized || null;
+}
+
+function knownGameName(game, getGame) {
+  if (!game || typeof game !== 'object') return null;
+  const direct = normalizeGameName(safeGet(game, 'name'));
+  if (direct) return direct;
+  const gameId = normalizeId(safeGet(game, 'id'));
+  if (!gameId || typeof getGame !== 'function') return null;
+  try {
+    const full = getGame(gameId);
+    return normalizeGameName(safeGet(full, 'name'));
+  } catch (e) {
+    return null;
+  }
+}
+
+// Last-resort fallback: some community extensions do not declare
+// details.epicAppId/gogAppId or queryArgs, but do register a stable game name.
+// Match only on exact normalized name with a single known candidate.
+function indexKnownByName(knownGames, getGame) {
+  const index = {};
+  for (const game of knownGames) {
+    const gameId = normalizeId(safeGet(game, 'id'));
+    if (!gameId) continue;
+    const name = knownGameName(game, getGame);
+    if (!name) continue;
+    if (!index[name]) index[name] = [];
+    if (index[name].indexOf(gameId) === -1) index[name].push(gameId);
+  }
+  return index;
+}
+
 function gameById(knownGames, getGame) {
   const map = {};
   for (const game of knownGames) {
@@ -209,7 +292,7 @@ function checkRequiredFiles(game, windowsInstallPath, fsApi) {
   return { ok: true, reason: null };
 }
 
-function discoverCandidate(candidate, knownGames, discovered, index, gameMap, fsApi) {
+function discoverCandidate(candidate, knownGames, discovered, index, gameMap, fsApi, storedIndex, nameIndex) {
   const f = fsApi || fs;
   const runner = candidate && candidate.runner;
   const heroicId = normalizeId(candidate && candidate.heroic_id);
@@ -222,12 +305,25 @@ function discoverCandidate(candidate, knownGames, discovered, index, gameMap, fs
   }
   const store = SUPPORTED_RUNNERS[runner];
   const key = store + '\u0000' + heroicId;
-  const matches = index[key] || [];
+  let matches = index[key] || [];
+  let matchedBy = 'store_id';
+  if (matches.length === 0 && storedIndex) {
+    matches = storedIndex[key] || [];
+    if (matches.length > 0) matchedBy = 'stored_store_id';
+  }
+  if (matches.length === 0 && nameIndex) {
+    const normalizedName = normalizeGameName(title);
+    if (normalizedName) {
+      matches = nameIndex[normalizedName] || [];
+      if (matches.length > 0) matchedBy = 'name';
+    }
+  }
   if (matches.length === 0) {
     return { status: 'skipped', reason: 'no_match', heroicId, runner, title, store };
   }
   if (matches.length > 1) {
-    return { status: 'skipped', reason: 'ambiguous_match', heroicId, runner, title, store, matches };
+    const reason = matchedBy === 'name' ? 'ambiguous_name_match' : 'ambiguous_match';
+    return { status: 'skipped', reason, heroicId, runner, title, store, matches };
   }
   const gameId = matches[0];
   const existing = discovered[gameId];
@@ -268,6 +364,7 @@ function discoverCandidate(candidate, knownGames, discovered, index, gameMap, fs
     title,
     store,
     path: windowsInstallPath,
+    matchedBy,
   };
 }
 
@@ -287,6 +384,8 @@ function applySnapshot(context, options) {
   const discovered = Object.assign({}, discoveredMap(state));
   const getGame = makeGetGame(context, opts);
   const index = indexKnownByStoreId(knownGames, getGame);
+  const storedIndex = indexKnownByStoredAppId(knownGames);
+  const nameIndex = indexKnownByName(knownGames, getGame);
   const gameMap = gameById(knownGames, getGame);
   const applied = [];
   const skipped = [];
@@ -308,7 +407,13 @@ function applySnapshot(context, options) {
       lastSummaryKey = 'deferred:no_known_games';
       log(context, 'info', 'snapshot deferred: no known games yet');
     }
-    return { applied: [], skipped: [], reason: 'no_known_games', knownGameCount: 0 };
+    return {
+      applied: [],
+      skipped: [],
+      conflicts: listConflicts(read.snapshot),
+      reason: 'no_known_games',
+      knownGameCount: 0,
+    };
   }
 
   for (const candidate of read.snapshot.games) {
@@ -317,7 +422,7 @@ function applySnapshot(context, options) {
         skipped.push({ status: 'skipped', reason: 'invalid_candidate' });
         continue;
       }
-      const result = discoverCandidate(candidate, knownGames, discovered, index, gameMap, fsApi);
+      const result = discoverCandidate(candidate, knownGames, discovered, index, gameMap, fsApi, storedIndex, nameIndex);
       if (result.status !== 'candidate') {
         skipped.push(result);
         continue;
@@ -393,11 +498,15 @@ module.exports = {
   SUPPORTED_RUNNERS,
   SNAPSHOT_FILE,
   snapshotPath,
+  snapshotFingerprint,
   readSnapshot,
   normalizeId,
+  normalizeGameName,
   knownGamesList,
   discoveredMap,
   indexKnownByStoreId,
+  indexKnownByStoredAppId,
+  indexKnownByName,
   discoverCandidate,
   checkRequiredFiles,
   applySnapshot,

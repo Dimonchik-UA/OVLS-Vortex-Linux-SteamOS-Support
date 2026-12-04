@@ -181,10 +181,10 @@ function pass(msg) { process.stdout.write('PASS ' + msg + '\n'); }
   pass('epic-match');
 }
 
-// 3. Exact ID match - different ID no match
+// 3. Exact ID match - different ID no match (and name does not match either)
 {
   const fsApi = makeFs(['Z:\\home\\deck\\Games\\SkyrimSE\\SkyrimSE.exe'], ['Z:\\home\\deck\\Games\\SkyrimSE']);
-  const { result, dispatches } = runApply(okSnapshot([gogCandidate({ heroic_id: '999999' })]), baseState(), fsApi);
+  const { result, dispatches } = runApply(okSnapshot([gogCandidate({ heroic_id: '999999', title: 'No Such Game' })]), baseState(), fsApi);
   assert.strictEqual(result.applied.length, 0);
   assert.strictEqual(result.skipped[0].reason, 'no_match');
   assert.strictEqual(dispatches.length, 0);
@@ -901,7 +901,9 @@ function pass(msg) { process.stdout.write('PASS ' + msg + '\n'); }
   } finally { rmTmp(dir); }
 }
 
-// 36. Missing api.util.getGame must degrade safely (no_match, no crash).
+// 36. Missing api.util.getGame must degrade safely (no crash). Without getGame,
+// queryArgs ID match is unavailable, but name fallback may still match when the
+// known entry carries a stable name.
 {
   const fsApi = makeFs(['Z:\\home\\deck\\Games\\SkyrimSE\\SkyrimSE.exe'], ['Z:\\home\\deck\\Games\\SkyrimSE']);
   const storedOnly = [{ id: 'skyrimse', name: 'Skyrim Special Edition', requiredFiles: ['SkyrimSE.exe'], executable: 'SkyrimSE.exe' }];
@@ -918,14 +920,15 @@ function pass(msg) { process.stdout.write('PASS ' + msg + '\n'); }
       },
     };
     const result = hd.applySnapshot(context, { snapshotDir: dir, state: baseState(storedOnly, {}), fsApi });
-    assert.strictEqual(result.applied.length, 0);
-    assert.strictEqual(dispatches.length, 0);
-    assert.strictEqual(result.skipped[0].reason, 'no_match');
+    assert.strictEqual(result.applied.length, 1);
+    assert.strictEqual(result.applied[0].matchedBy, 'name');
+    assert.strictEqual(dispatches.length, 1);
     pass('missing-getgame-api-degrades-safely');
   } finally { rmTmp(dir); }
 }
 
-// 37. getGame returning a game without queryArgs -> no_match, no crash.
+// 37. getGame returning a game without queryArgs -> no ID match, but name
+// fallback may still match; no crash.
 {
   const fsApi = makeFs(['Z:\\home\\deck\\Games\\SkyrimSE\\SkyrimSE.exe'], ['Z:\\home\\deck\\Games\\SkyrimSE']);
   const storedOnly = [{ id: 'skyrimse', name: 'Skyrim Special Edition', requiredFiles: ['SkyrimSE.exe'], executable: 'SkyrimSE.exe' }];
@@ -942,14 +945,15 @@ function pass(msg) { process.stdout.write('PASS ' + msg + '\n'); }
       },
     };
     const result = hd.applySnapshot(context, { snapshotDir: dir, state: baseState(storedOnly, {}), fsApi });
-    assert.strictEqual(result.applied.length, 0);
-    assert.strictEqual(dispatches.length, 0);
-    assert.strictEqual(result.skipped[0].reason, 'no_match');
-    pass('getgame-without-queryargs-no-match');
+    assert.strictEqual(result.applied.length, 1);
+    assert.strictEqual(result.applied[0].matchedBy, 'name');
+    assert.strictEqual(dispatches.length, 1);
+    pass('getgame-without-queryargs-name-fallback');
   } finally { rmTmp(dir); }
 }
 
-// 38. getGame throwing must not break the apply (safe degradation).
+// 38. getGame throwing must not break the apply (safe degradation). Name
+// fallback can still use the known entry name.
 {
   const fsApi = makeFs(['Z:\\home\\deck\\Games\\SkyrimSE\\SkyrimSE.exe'], ['Z:\\home\\deck\\Games\\SkyrimSE']);
   const storedOnly = [{ id: 'skyrimse', name: 'Skyrim Special Edition', requiredFiles: ['SkyrimSE.exe'], executable: 'SkyrimSE.exe' }];
@@ -966,8 +970,9 @@ function pass(msg) { process.stdout.write('PASS ' + msg + '\n'); }
       },
     };
     const result = hd.applySnapshot(context, { snapshotDir: dir, state: baseState(storedOnly, {}), fsApi });
-    assert.strictEqual(result.applied.length, 0);
-    assert.strictEqual(dispatches.length, 0);
+    assert.strictEqual(result.applied.length, 1);
+    assert.strictEqual(result.applied[0].matchedBy, 'name');
+    assert.strictEqual(dispatches.length, 1);
     pass('getgame-throwing-degrades-safely');
   } finally { rmTmp(dir); }
 }
@@ -1205,6 +1210,236 @@ function pass(msg) { process.stdout.write('PASS ' + msg + '\n'); }
     assert.strictEqual(typeof index.maybeOfferStagingFix, 'function');
     pass('staging-fix-still-works');
   }
+
+  // 42. snapshotFingerprint changes when snapshot content changes
+  {
+    const dir = mkTmp();
+    try {
+      writeSnapshot(dir, okSnapshot([gogCandidate()]));
+      const fp1 = hd.snapshotFingerprint(dir);
+      assert.strictEqual(fp1.exists, true, 'snapshot exists');
+      assert.ok(fp1.fingerprint, 'fingerprint present');
+      // Rewrite with different content and a forced newer mtime.
+      writeSnapshot(dir, okSnapshot([gogCandidate(), epicCandidate()]));
+      const future = new Date(Date.now() + 10000);
+      fs.utimesSync(path.join(dir, 'heroic-discovery.json'), future, future);
+      const fp2 = hd.snapshotFingerprint(dir);
+      assert.strictEqual(fp2.exists, true);
+      assert.notStrictEqual(fp1.fingerprint, fp2.fingerprint, 'fingerprint changed');
+      pass('snapshot-fingerprint-changes');
+    } finally { rmTmp(dir); }
+  }
+
+  // 43. periodic re-apply: changed snapshot applies new game without duplicating old
+  {
+    const dir = mkTmp();
+    try {
+      const fsApi = Object.assign(makeFs([
+        'Z:\\home\\deck\\Games\\SkyrimSE\\SkyrimSE.exe',
+        'Z:\\home\\deck\\Games\\Fallout4\\Fallout4.exe',
+      ], [
+        'Z:\\home\\deck\\Games\\SkyrimSE',
+        'Z:\\home\\deck\\Games\\Fallout4',
+      ]), {
+        lstatSync(p) { return fs.lstatSync(path.join(dir, 'heroic-discovery.json')); },
+      });
+      const index = require(path.join(__dirname, '..', '..', 'src', 'extension', 'index.js'));
+      index.resetHeroicDiscoveryState();
+      const context = { api: { log() {} } };
+      const dispatches = [];
+      writeSnapshot(dir, okSnapshot([gogCandidate()]));
+      index.tryApplyHeroicDiscovery(context, {
+        snapshotDir: dir, fsApi, state: baseState(),
+        dispatch: a => dispatches.push(a), getGame: defaultGetGame,
+      });
+      assert.strictEqual(dispatches.length, 1, 'first game dispatched');
+      assert.strictEqual(dispatches[0].payload.id, 'skyrimse');
+
+      // Snapshot changes during Vortex runtime: add a second game.
+      writeSnapshot(dir, okSnapshot([gogCandidate(), epicCandidate()]));
+      const future = new Date(Date.now() + 10000);
+      fs.utimesSync(path.join(dir, 'heroic-discovery.json'), future, future);
+      // Vortex now has skyrimse in discovered; emulate updated state.
+      const stateWithFirst = baseState(undefined, {
+        skyrimse: { path: 'Z:\\home\\deck\\Games\\SkyrimSE' },
+      });
+      index.tryApplyHeroicDiscovery(context, {
+        snapshotDir: dir, fsApi, state: stateWithFirst,
+        dispatch: a => dispatches.push(a), getGame: defaultGetGame,
+      });
+      assert.strictEqual(dispatches.length, 2, 'only new game dispatched, old guarded');
+      assert.strictEqual(dispatches[1].payload.id, 'fallout4');
+      pass('periodic-reapply-new-games-only');
+    } finally { rmTmp(dir); }
+  }
+
+  // 44. unchanged snapshot fingerprint does not cause extra dispatch
+  {
+    const dir = mkTmp();
+    try {
+      const fsApi = Object.assign(makeFs(['Z:\\home\\deck\\Games\\SkyrimSE\\SkyrimSE.exe'], ['Z:\\home\\deck\\Games\\SkyrimSE']), {
+        lstatSync(p) { return fs.lstatSync(path.join(dir, 'heroic-discovery.json')); },
+      });
+      const index = require(path.join(__dirname, '..', '..', 'src', 'extension', 'index.js'));
+      index.resetHeroicDiscoveryState();
+      const context = { api: { log() {} } };
+      const dispatches = [];
+      writeSnapshot(dir, okSnapshot([gogCandidate()]));
+      const fingerprint = hd.snapshotFingerprint(dir, fsApi).fingerprint;
+      assert.ok(fingerprint, 'fingerprint available');
+      const opts = {
+        snapshotDir: dir, fsApi, state: baseState(),
+        dispatch: a => dispatches.push(a), getGame: defaultGetGame,
+      };
+      index.tryApplyHeroicDiscovery(context, opts);
+      assert.strictEqual(dispatches.length, 1, 'first dispatch');
+      // Re-emulate updated Vortex state after the dispatch.
+      opts.state = baseState(undefined, {
+        skyrimse: { path: 'Z:\\home\\deck\\Games\\SkyrimSE' },
+      });
+      index.tryApplyHeroicDiscovery(context, opts);
+      assert.strictEqual(dispatches.length, 1, 'no extra dispatch');
+      assert.strictEqual(hd.snapshotFingerprint(dir, fsApi).fingerprint, fingerprint);
+      pass('unchanged-snapshot-no-extra-dispatch');
+    } finally { rmTmp(dir); }
+  }
+
+}
+
+// 45. Stored details appId fallback (Epic): when queryArgs are unavailable but
+// known game has details.epicAppId, match by store ID without name guessing.
+{
+  hd.resetLogState();
+  const stored = {
+    id: 'epicgame', name: 'Epic Game', requiredFiles: ['Game.exe'], executable: 'Game.exe',
+    details: { epicAppId: 'epic-app-123' },
+  };
+  const cand = {
+    runner: 'legendary', heroic_id: 'epic-app-123', title: 'Epic Game', source: 'native',
+    linux_install_path: '/home/deck/Games/EpicGame', windows_install_path: 'Z:\\home\\deck\\Games\\EpicGame',
+  };
+  const fsApi = makeFs(['Z:\\home\\deck\\Games\\EpicGame\\Game.exe'], ['Z:\\home\\deck\\Games\\EpicGame']);
+  const { result, dispatches } = runApply(okSnapshot([cand]), baseState([stored], {}), fsApi, () => null);
+  assert.strictEqual(result.applied.length, 1);
+  assert.strictEqual(result.applied[0].gameId, 'epicgame');
+  assert.strictEqual(result.applied[0].matchedBy, 'stored_store_id');
+  assert.strictEqual(dispatches.length, 1);
+  assert.strictEqual(dispatches[0].payload.result.store, 'epic');
+  pass('stored-appid-fallback-epic');
+}
+
+// 46. Stored details appId fallback (GOG).
+{
+  hd.resetLogState();
+  const stored = {
+    id: 'goggame', name: 'GOG Game', requiredFiles: ['bin\\game.exe'], executable: 'bin\\game.exe',
+    details: { gogAppId: '1234567890' },
+  };
+  const cand = {
+    runner: 'gog', heroic_id: '1234567890', title: 'GOG Game', source: 'native',
+    windows_install_path: 'Z:\\home\\deck\\Games\\GOGGame',
+  };
+  const fsApi = makeFs(['Z:\\home\\deck\\Games\\GOGGame\\bin\\game.exe'], ['Z:\\home\\deck\\Games\\GOGGame']);
+  const { result, dispatches } = runApply(okSnapshot([cand]), baseState([stored], {}), fsApi, () => null);
+  assert.strictEqual(result.applied.length, 1);
+  assert.strictEqual(result.applied[0].gameId, 'goggame');
+  assert.strictEqual(result.applied[0].matchedBy, 'stored_store_id');
+  assert.strictEqual(dispatches[0].payload.result.store, 'gog');
+  pass('stored-appid-fallback-gog');
+}
+
+// 47. Stored appId fallback must not create false matches.
+{
+  hd.resetLogState();
+  const a = { id: 'a', requiredFiles: ['a.exe'], details: { epicAppId: 'shared-id' } };
+  const b = { id: 'b', requiredFiles: ['b.exe'], details: { epicAppId: 'shared-id' } };
+  const fsApi = makeFs(['Z:\\home\\deck\\Games\\A\\a.exe'], ['Z:\\home\\deck\\Games\\A']);
+  const miss = runApply(okSnapshot([{ runner: 'legendary', heroic_id: 'not-in-known', title: 'X', windows_install_path: 'Z:\\home\\deck\\Games\\A' }]), baseState([a], {}), fsApi, () => null);
+  assert.strictEqual(miss.result.applied.length, 0);
+  assert.strictEqual(miss.result.skipped[0].reason, 'no_match');
+  const amb = runApply(okSnapshot([{ runner: 'legendary', heroic_id: 'shared-id', title: 'X', windows_install_path: 'Z:\\home\\deck\\Games\\A' }]), baseState([a, b], {}), fsApi, () => null);
+  assert.strictEqual(amb.result.applied.length, 0);
+  assert.strictEqual(amb.result.skipped[0].reason, 'ambiguous_match');
+  pass('stored-appid-fallback-no-false-match');
+}
+
+// 48. queryArgs remain authoritative; stored details are additive (no duplicate dispatch).
+{
+  hd.resetLogState();
+  const stored = { id: 'fallout4', requiredFiles: ['Fallout4.exe'], details: { epicAppId: '61d52ce4d09d41e48800c22784d13ae8' } };
+  const full = { id: 'fallout4', requiredFiles: ['Fallout4.exe'], queryArgs: { epic: [{ id: '61d52ce4d09d41e48800c22784d13ae8' }] } };
+  const fsApi = makeFs(['Z:\\home\\deck\\Games\\Fallout4\\Fallout4.exe'], ['Z:\\home\\deck\\Games\\Fallout4']);
+  const { result, dispatches } = runApply(okSnapshot([epicCandidate()]), baseState([stored], {}), fsApi, () => full);
+  assert.strictEqual(result.applied.length, 1);
+  assert.strictEqual(result.applied[0].gameId, 'fallout4');
+  assert.strictEqual(result.applied[0].matchedBy, 'store_id');
+  assert.strictEqual(dispatches.length, 1);
+  const { result: r2 } = runApply(okSnapshot([epicCandidate()]), baseState([stored], {}), fsApi, () => null);
+  assert.strictEqual(r2.applied.length, 1);
+  assert.strictEqual(r2.applied[0].gameId, 'fallout4');
+  assert.strictEqual(r2.applied[0].matchedBy, 'stored_store_id');
+  pass('queryargs-authoritative-stored-additive');
+}
+
+// 49. Name fallback: when store ID is absent from known (extension without
+// store ID metadata), match by exact normalized name.
+{
+  hd.resetLogState();
+  const known = { id: 'gamex', name: 'Example Game', requiredFiles: ['Game.exe'] };
+  const cand = {
+    runner: 'legendary', heroic_id: 'unknown-store-id-123',
+    title: '  example   game  ', source: 'native',
+    windows_install_path: 'Z:\\home\\deck\\Games\\ExampleGame',
+  };
+  const fsApi = makeFs(['Z:\\home\\deck\\Games\\ExampleGame\\Game.exe'], ['Z:\\home\\deck\\Games\\ExampleGame']);
+  const { result, dispatches } = runApply(okSnapshot([cand]), baseState([known], {}), fsApi, () => null);
+  assert.strictEqual(result.applied.length, 1, 'name fallback should apply');
+  assert.strictEqual(result.applied[0].gameId, 'gamex');
+  assert.strictEqual(result.applied[0].matchedBy, 'name');
+  assert.strictEqual(dispatches.length, 1);
+  assert.strictEqual(dispatches[0].payload.id, 'gamex');
+  pass('name-fallback-matches-exact-normalized');
+}
+
+
+// 50. Store ID remains authoritative over name fallback.
+{
+  hd.resetLogState();
+  const fo4 = { id: 'fallout4', name: 'Fallout 4', requiredFiles: ['Fallout4.exe'] };
+  const other = { id: 'fallout4-other', name: 'Fallout 4', requiredFiles: ['other.exe'] };
+  const fsApi = makeFs(['Z:\\home\\deck\\Games\\Fallout4\\Fallout4.exe'], ['Z:\\home\\deck\\Games\\Fallout4']);
+  const { result } = runApply(okSnapshot([epicCandidate()]), baseState([fo4, other], {}), fsApi, defaultGetGame);
+  assert.strictEqual(result.applied.length, 1);
+  assert.strictEqual(result.applied[0].gameId, 'fallout4');
+  assert.strictEqual(result.applied[0].matchedBy, 'store_id');
+  pass('name-fallback-id-authoritative');
+}
+
+// 51. Ambiguous name -> skip, never guess.
+{
+  hd.resetLogState();
+  const a = { id: 'game-a', name: 'Same Name', requiredFiles: ['a.exe'] };
+  const b = { id: 'game-b', name: 'same   name', requiredFiles: ['b.exe'] };
+  const cand = { runner: 'legendary', heroic_id: 'unknown-id', title: 'Same Name', windows_install_path: 'Z:\\home\\deck\\Games\\A' };
+  const fsApi = makeFs(['Z:\\home\\deck\\Games\\A\\a.exe'], ['Z:\\home\\deck\\Games\\A']);
+  const { result, dispatches } = runApply(okSnapshot([cand]), baseState([a, b], {}), fsApi, () => null);
+  assert.strictEqual(result.applied.length, 0);
+  assert.strictEqual(result.skipped[0].reason, 'ambiguous_name_match');
+  assert.strictEqual(dispatches.length, 0);
+  pass('name-fallback-ambiguous-skip');
+}
+
+// 52. Name fallback still respects requiredFiles guard.
+{
+  hd.resetLogState();
+  const known = { id: 'gamex', name: 'Example Game', requiredFiles: ['Game.exe'] };
+  const cand = { runner: 'legendary', heroic_id: 'unknown-id', title: 'Example Game', windows_install_path: 'Z:\\home\\deck\\Games\\ExampleGame' };
+  const fsApi = makeFs([], ['Z:\\home\\deck\\Games\\ExampleGame']); // dir exists, exe missing
+  const { result, dispatches } = runApply(okSnapshot([cand]), baseState([known], {}), fsApi, () => null);
+  assert.strictEqual(result.applied.length, 0);
+  assert.ok(result.skipped[0].reason.startsWith('required_file_missing'));
+  assert.strictEqual(dispatches.length, 0);
+  pass('name-fallback-requires-files');
 }
 
 process.stdout.write('HEROIC_DISCOVERY_HARNESS_OK\n');

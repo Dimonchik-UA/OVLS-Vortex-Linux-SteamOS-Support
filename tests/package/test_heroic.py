@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src", "linux-support"))
 
@@ -575,6 +576,53 @@ class TestGogLibraryTitleLookup(unittest.TestCase):
             lib = Path(td) / "gog_store" / "library.json"
             self._write_json(lib, {"games": [{"app_name": "12345", "title": "Game C"}]})
             self.assertEqual(heroic._title_from_gog_library(td, "12345"), "Game C")
+
+
+class TestSandboxConfigCandidates(unittest.TestCase):
+    """Heroic Flatpak sandbox sees the host config via XDG_CONFIG_HOME/HOME."""
+
+    def _run(self, home, xdg_config):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg_config),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+            },
+            clear=False,
+        ):
+            return heroic.find_all_heroic_configs()
+
+    def test_xdg_config_home_candidate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            sandbox_cfg = root / "var-config" / "heroic"
+            sandbox_cfg.mkdir(parents=True)
+            (sandbox_cfg / "config.json").write_text("{}", encoding="utf-8")
+            configs = self._run(home, root / "var-config")
+            self.assertIn(sandbox_cfg, configs)
+
+    def test_home_config_candidate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            sandbox_cfg = home / "config" / "heroic"
+            sandbox_cfg.mkdir(parents=True)
+            (sandbox_cfg / "config.json").write_text("{}", encoding="utf-8")
+            configs = self._run(home, root / "empty-xdg")
+            self.assertIn(sandbox_cfg, configs)
+
+    def test_native_still_found(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            native_cfg = home / ".config" / "heroic"
+            native_cfg.mkdir(parents=True)
+            (native_cfg / "config.json").write_text("{}", encoding="utf-8")
+            configs = self._run(home, root / "empty-xdg")
+            self.assertIn(native_cfg, configs)
 
 
 if __name__ == "__main__":
