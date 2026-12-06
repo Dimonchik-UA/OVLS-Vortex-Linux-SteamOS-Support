@@ -16,12 +16,13 @@ class TestSteamHeroicSeparation(unittest.TestCase):
         heroic_called = []
         with mock.patch.object(ovls_package, "detect_prefix", return_value=Path("/tmp/sp")), \
              mock.patch.object(ovls_package, "_is_heroic_vortex_prefix", return_value=False), \
+             mock.patch.object(steam_shortcuts, "appid_from_prefix", return_value=123456), \
              mock.patch.object(steam_shortcuts, "wait_until_closed", return_value=True), \
              mock.patch.object(ovls_package, "copy_tree", return_value={"status": "ok", "files": 1}), \
              mock.patch.object(ovls_package.installer, "install", return_value={"status": "ok", "extension": {"status": "ok"}}), \
              mock.patch.object(ovls_package.shortcuts, "install", return_value={"status": "ok"}), \
              mock.patch.object(ovls_package.desktop, "install_handler", return_value={"status": "ok"}), \
-             mock.patch.object(steam_shortcuts, "integrate", return_value={"status": "ok", "appid": None}) as steam_int, \
+             mock.patch.object(steam_shortcuts, "integrate", return_value={"status": "ok", "appid": 123456}) as steam_int, \
              mock.patch.object(heroic_shortcuts, "integrate", side_effect=lambda *a, **k: heroic_called.append(True)):
             result = ovls_package.install(package_root=Path("/tmp/pkg"), prefix="/tmp/sp", dry_run=True)
         self.assertEqual(result["status"], "ok")
@@ -51,6 +52,8 @@ class TestSteamHeroicSeparation(unittest.TestCase):
     def test_steam_verify_ignores_broken_heroic_config(self):
         with mock.patch.object(ovls_package, "detect_prefix", return_value=Path("/tmp/sp")), \
              mock.patch.object(ovls_package, "_is_heroic_vortex_prefix", return_value=False), \
+             mock.patch.object(steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(ovls_package, "load_steam_shortcut_appid", return_value=None), \
              mock.patch.object(ovls_package, "manifest_status", return_value={"status": "ok"}), \
              mock.patch.object(ovls_package.shortcuts, "status", return_value={"status": "ok"}), \
              mock.patch.object(steam_shortcuts, "status", return_value={"status": "ok"}), \
@@ -139,6 +142,8 @@ class TestSteamHeroicSeparation(unittest.TestCase):
         # heroic_shortcuts.status must not be consulted for Steam prefix
         with mock.patch.object(ovls_package, "detect_prefix", return_value=Path("/tmp/sp")), \
              mock.patch.object(ovls_package, "_is_heroic_vortex_prefix", return_value=False), \
+             mock.patch.object(steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(ovls_package, "load_steam_shortcut_appid", return_value=None), \
              mock.patch.object(ovls_package, "manifest_status", return_value={"status": "ok"}), \
              mock.patch.object(ovls_package.shortcuts, "status", return_value={"status": "ok"}), \
              mock.patch.object(steam_shortcuts, "status", return_value={"status": "ok", "artwork": {"status": "ok"}}), \
@@ -237,6 +242,7 @@ class TestSteamHeroicSeparation(unittest.TestCase):
     def test_steam_uninstall_timeout_message(self):
         with mock.patch.object(ovls_package, "detect_prefix", return_value=Path("/tmp/sp")), \
              mock.patch.object(ovls_package, "_is_heroic_vortex_prefix", return_value=False), \
+             mock.patch.object(steam_shortcuts, "appid_from_prefix", return_value=123456), \
              mock.patch.object(ovls_package.extension_installer, "is_installed", return_value=True), \
              mock.patch.object(steam_shortcuts, "restore", return_value={
                  "status": "attention_required",

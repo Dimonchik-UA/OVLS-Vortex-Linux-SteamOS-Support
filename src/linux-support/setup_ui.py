@@ -274,17 +274,13 @@ def _shortcut_notes(shortcut_result):
 
 
 def _is_heroic_vortex_prefix(prefix):
-    if not prefix:
-        return False
-    try:
-        import heroic
-        return heroic.vortex_prefix_info(prefix) is not None
-    except Exception:
-        return False
+    return package._is_heroic_vortex_prefix(prefix)
 
 
 def warn_steam_running(prefix=None):
     if prefix and _is_heroic_vortex_prefix(prefix):
+        return
+    if prefix and steam_shortcuts.appid_from_prefix(prefix) is None:
         return
     if steam_shortcuts._steam_running():
         launcher.show_info(

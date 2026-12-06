@@ -78,6 +78,18 @@ class InstallerTest(unittest.TestCase):
         self.find_steam_root = find_steam.start()
         self.addCleanup(find_steam.stop)
 
+        # Managed discovery data lives under XDG_DATA_HOME; isolate it so an
+        # uninstall test can never purge the real OVLS-managed records.
+        self.data_home = self.root / "data"
+        self.managed = self.data_home / "ovls"
+        managed_patch = mock.patch.object(
+            installer.heroic_discovery,
+            "managed_data_dir",
+            return_value=self.managed,
+        )
+        managed_patch.start()
+        self.addCleanup(managed_patch.stop)
+
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
@@ -119,6 +131,44 @@ class InstallerTest(unittest.TestCase):
         self.assertTrue(self.vdf.is_file(), "Steam config must survive uninstall")
         self.assertEqual(removed["steam_library"]["config_present"], True)
         self.assertIn("57979c68", self.system_reg.read_text(encoding="utf-8"))
+
+    def test_uninstall_purges_only_ovls_managed_discovery_data(self):
+        heroic = installer.heroic_discovery
+        registry = installer.registry
+        registry.ensure_reg_values(
+            self.prefix,
+            r"Software\Wow6432Node\GOG.com\Games\ovls-12345",
+            {
+                "gameID": "12345",
+                "path": "Z:\\Games\\One",
+                heroic.MANAGED_MARKER_NAME: heroic.MANAGED_MARKER_VALUE,
+            },
+        )
+        registry.ensure_reg_values(
+            self.prefix,
+            r"Software\Wow6432Node\GOG.com\Games\1711230643",
+            {"gameID": "1711230643", "path": "C:\\User\\Game"},
+        )
+        manifests = self.managed / "epic" / "Manifests"
+        manifests.mkdir(parents=True)
+        item = manifests / "epic1.item"
+        item.write_text("{}", encoding="utf-8")
+        with mock.patch.object(
+            installer.heroic_discovery.heroic, "find_all_heroic_configs", return_value=[]
+        ):
+            installer.install(str(self.prefix), str(SOURCE))
+
+        removed = installer.uninstall(str(self.prefix))
+
+        self.assertEqual(
+            removed["managed_discovery"]["gog_removed"],
+            [r"Software\Wow6432Node\GOG.com\Games\ovls-12345"],
+        )
+        self.assertFalse(item.exists())
+        self.assertFalse((self.managed / "epic").exists())
+        reg_text = self.system_reg.read_text(encoding="utf-8")
+        self.assertNotIn("ovls-12345", reg_text)
+        self.assertIn("1711230643", reg_text, "user GOG entry must survive")
 
     def test_install_is_idempotent(self):
         installer.install(str(self.prefix), str(SOURCE))

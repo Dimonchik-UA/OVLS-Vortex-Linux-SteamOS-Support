@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 import filesystem
+import heroic
 import heroic_discovery
 import steam
 import tempfiles
@@ -16,8 +17,9 @@ MANAGED_FILES = ("info.json", "index.js", "heroicDiscovery.js")
 # Generated on install: describes the Windows view of the host mods directory so
 # the extension can offer a same-drive staging folder. Removed with the rest.
 HOST_FILE = "host.json"
-# Generated on install: Heroic discovery snapshot for future Architecture C
-# apply. Managed like host.json but not a staging blocker.
+# Generated on install: Heroic discovery snapshot applied by the Vortex
+# Extension through its native discovery flow. Managed like host.json but
+# not a staging blocker.
 HEROIC_DISCOVERY_FILE = heroic_discovery.SNAPSHOT_FILENAME
 
 # Vortex skips plugin directories whose name ends with ".installing" while it
@@ -363,9 +365,8 @@ def _read_installed_host(target):
     return _read_installed_file(target, HOST_FILE)
 
 
-def _heroic_snapshot_bytes(prefix_path, home=None, existing_heroic=None):
-    """Deterministic bytes for the managed Heroic discovery snapshot."""
-    snapshot = heroic_discovery.build_snapshot(prefix_path, home=home)
+def _snapshot_payload(snapshot, existing_heroic):
+    """Deterministic snapshot bytes for ``snapshot``, reusing an unchanged payload."""
     if existing_heroic:
         try:
             old = json.loads(
@@ -381,6 +382,52 @@ def _heroic_snapshot_bytes(prefix_path, home=None, existing_heroic=None):
         ):
             return existing_heroic if isinstance(existing_heroic, bytes) else heroic_discovery.snapshot_bytes(old)
     return heroic_discovery.snapshot_bytes(snapshot)
+
+
+def _cleanup_context(snapshot):
+    """Whether stale managed records may be removed for this snapshot.
+
+    Cleanup is allowed only when Heroic is actually present and the snapshot
+    did not fail globally: a missing or unreadable Heroic must never be read as
+    "all games were uninstalled". Games that are still known to Heroic but were
+    left out of the snapshot (conflict, incomplete data) are protected.
+    """
+    errors = snapshot.get("errors") or []
+    if any(not error.get("heroic_id") for error in errors):
+        return False, set()
+    if heroic.store_read_errors():
+        # An unreadable store file would silently look like "no games", so
+        # never clean up on it.
+        return False, set()
+    protected = {
+        str(error.get("heroic_id")) for error in errors if error.get("heroic_id")
+    }
+    return bool(heroic.find_all_heroic_configs()), protected
+
+
+def _sync_managed_games(prefix_path, home, snapshot):
+    """Managed Epic/GOG discovery sync shared by install and refresh paths."""
+    cleanup, protected = _cleanup_context(snapshot)
+    return heroic_discovery.sync_managed_games(
+        prefix_path,
+        home=home,
+        games=snapshot.get("games") or [],
+        cleanup=cleanup,
+        protected_ids=protected,
+    )
+
+
+def _heroic_snapshot_bytes(prefix_path, home=None, existing_heroic=None):
+    """Deterministic bytes for the managed Heroic discovery snapshot."""
+    snapshot = heroic_discovery.build_snapshot(prefix_path, home=home)
+    try:
+        _sync_managed_games(prefix_path, home, snapshot)
+    except Exception:
+        # Managed sync is best-effort: it must never block installing the
+        # Extension or writing its snapshot. refresh_heroic_snapshot reports
+        # sync failures through its own status instead.
+        pass
+    return _snapshot_payload(snapshot, existing_heroic)
 
 
 def _read_source_package(
@@ -697,11 +744,13 @@ def refresh_heroic_snapshot(prefix_path, home=None):
         }
     existing = _read_installed_file(target, HEROIC_DISCOVERY_FILE)
     try:
-        payload = _heroic_snapshot_bytes(prefix_path, home=home, existing_heroic=existing)
+        snapshot = heroic_discovery.build_snapshot(prefix_path, home=home)
+        sync = _sync_managed_games(prefix_path, home, snapshot)
+        payload = _snapshot_payload(snapshot, existing)
     except Exception as exc:
         return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
     if existing == payload:
-        return {"status": "unchanged", "target": str(snapshot_path)}
+        return {"status": "unchanged", "target": str(snapshot_path), "sync": sync}
     try:
         target.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
@@ -721,4 +770,4 @@ def refresh_heroic_snapshot(prefix_path, home=None):
                 pass
     except OSError as exc:
         return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
-    return {"status": "written", "target": str(snapshot_path)}
+    return {"status": "written", "target": str(snapshot_path), "sync": sync}

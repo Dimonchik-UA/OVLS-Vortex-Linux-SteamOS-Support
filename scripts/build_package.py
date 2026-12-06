@@ -154,6 +154,29 @@ def build(out=DEFAULT_OUT):
     return out, len(sources)
 
 
+def _content_drift(out):
+    """Compare built files against their project sources; report mismatches.
+
+    Catches drift where the built folder no longer matches ``src/`` (for
+    example a file was hand-edited in ``dist/`` or copied from a stale tree).
+    """
+    out = Path(out)
+    problems = []
+    for relative, source in _sources():
+        built = out / relative
+        if not built.is_file():
+            continue  # reported as missing by the main check
+        try:
+            built_digest = _sha256_file(built)
+            source_digest = _sha256_file(source)
+        except OSError as exc:
+            problems.append(f"cannot read: {relative} ({exc})")
+            continue
+        if built_digest != source_digest:
+            problems.append(f"content drift: {relative} differs from source {source}")
+    return problems
+
+
 def check(out):
     """Verify the built folder is complete and relocatable."""
     out = Path(out)
@@ -170,6 +193,7 @@ def check(out):
             continue
         if str(PROJECT) in path.read_text(encoding="utf-8"):
             problems.append(f"absolute project path: {relative}")
+    problems.extend(_content_drift(out))
     return problems
 
 

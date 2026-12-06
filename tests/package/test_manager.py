@@ -159,6 +159,8 @@ class ManagerTest(unittest.TestCase):
         }
         with mock.patch.object(
             manager.setup_ui.steam_shortcuts, "_steam_running", return_value=True
+        ), mock.patch.object(
+            manager.setup_ui.steam_shortcuts, "appid_from_prefix", return_value=123456
         ), mock.patch.object(manager, "_available_update_info", return_value=None), \
                 mock.patch.object(manager.package, "install", return_value=result) as install:
             manager.action_install(prefix=str(self.prefix))

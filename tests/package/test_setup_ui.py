@@ -139,15 +139,31 @@ class SetupUiTest(unittest.TestCase):
 
     def test_install_shows_ordinary_dialog_when_steam_is_running(self):
         self.steam_running.return_value = True
-        with mock.patch.object(
-            setup_ui.package, "install", return_value=self._install_result()
-        ) as install:
+        with mock.patch.object(setup_ui.steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(
+                 setup_ui.package, "install", return_value=self._install_result()
+             ) as install:
             setup_ui.action_install()
 
         self.show_info.assert_any_call(
             "Steam is running. Close it to continue.\n"
             "OVLS will wait up to five minutes before cancelling."
         )
+        install.assert_called_once_with(prefix=str(self.prefix), update=False)
+
+    def test_install_skips_steam_warning_for_non_steam_prefix(self):
+        self.steam_running.return_value = True
+        with mock.patch.object(setup_ui.steam_shortcuts, "appid_from_prefix", return_value=None), \
+             mock.patch.object(
+                 setup_ui.package, "install", return_value=self._install_result()
+             ) as install:
+            setup_ui.action_install()
+
+        steam_msgs = [
+            c.args[0] for c in self.show_info.call_args_list
+            if c.args and "Steam is running" in c.args[0]
+        ]
+        self.assertEqual(steam_msgs, [])
         install.assert_called_once_with(prefix=str(self.prefix), update=False)
 
     def test_install_cancelled_by_steam_reports_without_component_summary(self):
@@ -641,9 +657,9 @@ class SetupUiTest(unittest.TestCase):
         self.assertNotEqual(captured["path"], PROJECT / "README.md")
         self.assertFalse(captured["path"].exists())  # temporary viewer copy
         text = captured["text"]
-        self.assertIn("Category: Window rendering / mouse", text)
-        self.assertIn("Category: Controller", text)
-        self.assertIn("R2/L2 work via SteamOS input handling.", text)
+        self.assertIn("### Observed input limitations in SteamOS Desktop Mode (KDE Plasma)", text)
+        self.assertIn("text/touch input in Vortex fields is unreliable", text)
+        self.assertIn("Known limitations", text)
         self.assertNotIn("|---", text)
         self.assertFalse(any(line.lstrip().startswith("|") for line in text.splitlines()))
 
@@ -752,7 +768,7 @@ class ReadableMarkdownTest(unittest.TestCase):
                     setup_ui.action_help()
 
                 self.assertFalse(captured["path"].exists())
-                self.assertIn("Category: Window rendering / mouse", captured["text"])
+                self.assertIn("### Observed input limitations in SteamOS Desktop Mode", captured["text"])
                 self.assertNotIn("|---", captured["text"])
 
 

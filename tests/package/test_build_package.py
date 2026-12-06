@@ -22,7 +22,6 @@ sys.path.insert(0, str(PROJECT / "src" / "linux-support"))
 sys.path.insert(0, str(PROJECT / "scripts"))
 
 import build_package  # noqa: E402
-import package  # noqa: E402
 
 
 def _expected():
@@ -215,6 +214,23 @@ class BuildPackageTest(unittest.TestCase):
 
         self.assertFalse(stale.exists())
         self.assertEqual(self._files(self.out), _expected())
+
+    def test_check_reports_content_drift(self):
+        """D-6: check() must detect when a built file diverges from its source."""
+        build_package.build(self.out)
+        self.assertEqual(build_package.check(self.out), [])
+
+        # Corrupt one built file (simulating drift in dist/).
+        drifted = next(
+            (target for target, source in build_package._sources()
+             if target.suffix == ".py" and target.name != "install.sh"),
+            None,
+        )
+        self.assertIsNotNone(drifted)
+        (self.out / drifted).write_text("# DRIFTED\n", encoding="utf-8")
+
+        problems = build_package.check(self.out)
+        self.assertTrue(any("content drift" in p for p in problems), problems)
 
     def test_refuses_foreign_directory(self):
         self.out.mkdir(parents=True)

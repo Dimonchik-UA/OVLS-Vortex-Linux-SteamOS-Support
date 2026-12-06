@@ -2,6 +2,24 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 0.8.0
+
+**Status:** released 2026-12-06 as `v0.8.0`.
+
+Improves Heroic game discovery for Epic and GOG libraries and makes uninstall cleanup more thorough for OVLS-managed discovery data.
+
+### Added
+
+- Better support for discovering Heroic Epic and GOG games in Vortex when those games are available through Heroic and supported by Vortex game extensions.
+
+### Changed
+
+- Heroic discovery refresh during install, verify, launch, and while Vortex is running now keeps Epic and GOG discovery data up to date alongside the existing discovery flow.
+
+### Fixed
+
+- Uninstall now removes only OVLS-owned discovery data created for Heroic Epic and GOG support, leaves your own files and settings intact, and also cleans up recognized OVLS-owned backup files created for Heroic integration where applicable.
+
 ## 0.7.5
 
 **Status:** released 2026-12-04 as `v0.7.5`.

@@ -173,7 +173,7 @@ class PackageTest(unittest.TestCase):
         self.assertTrue((self.app / "README.md").is_file(), "user guide must be installed")
         self.assertIn("README.md", (self.app / "MANIFEST.sha256").read_text(encoding="utf-8"))
         self.assertEqual(
-            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.7.5"
+            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.8.0"
         )
         self.assertTrue((self.app / "install.sh").is_file())
         self.assertTrue((self.app / "src" / "linux-support" / "ovls.py").is_file())
@@ -248,9 +248,10 @@ class PackageTest(unittest.TestCase):
             "backup": None,
             "changed": True,
         }
-        with mock.patch.object(
-            package.steam_shortcuts, "integrate", return_value=integration
-        ) as integrate:
+        with mock.patch.object(package.steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(
+                 package.steam_shortcuts, "integrate", return_value=integration
+             ) as integrate:
             result = self._install()
 
         integrate.assert_called_once()
@@ -261,11 +262,12 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(saved["steam_shortcut_appid"], -1994544712)
 
     def test_steam_shortcut_failure_does_not_abort_install(self):
-        with mock.patch.object(
-            package.steam_shortcuts,
-            "integrate",
-            side_effect=OSError("Steam configuration is unavailable"),
-        ):
+        with mock.patch.object(package.steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(
+                 package.steam_shortcuts,
+                 "integrate",
+                 side_effect=OSError("Steam configuration is unavailable"),
+             ):
             result = self._install()
 
         self.assertEqual(result["status"], "ok")
@@ -283,7 +285,9 @@ class PackageTest(unittest.TestCase):
             "appid": None,
             "path": None,
         }
-        with mock.patch.object(package.steam_shortcuts, "status", return_value=state):
+        with mock.patch.object(package.steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(package, "load_steam_shortcut_appid", return_value=None), \
+             mock.patch.object(package.steam_shortcuts, "status", return_value=state):
             verified = package.verify(prefix=str(self.prefix))
         self.assertEqual(verified["steam_shortcut"], state)
         self.assertEqual(verified["status"], "attention_required")
@@ -296,7 +300,9 @@ class PackageTest(unittest.TestCase):
             "appid": None,
             "path": None,
         }
-        with mock.patch.object(package.steam_shortcuts, "status", return_value=state):
+        with mock.patch.object(package.steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(package, "load_steam_shortcut_appid", return_value=None), \
+             mock.patch.object(package.steam_shortcuts, "status", return_value=state):
             verified = package.verify(prefix=str(self.prefix))
         self.assertEqual(verified["status"], "ok")
         self.assertEqual(verified["steam_shortcut"], state)
@@ -343,9 +349,10 @@ class PackageTest(unittest.TestCase):
             "backup": None,
             "changed": True,
         }
-        with mock.patch.object(
-            package.steam_shortcuts, "integrate", return_value=integration
-        ) as integrate:
+        with mock.patch.object(package.steam_shortcuts, "appid_from_prefix", return_value=123456), \
+             mock.patch.object(
+                 package.steam_shortcuts, "integrate", return_value=integration
+             ) as integrate:
             result = self._install(update=True)
 
         integrate.assert_called_once()
@@ -703,9 +710,9 @@ class PackageTest(unittest.TestCase):
         self._install()
         core_file = self.package / "src" / "linux-support" / "core.py"
         original = core_file.read_text(encoding="utf-8")
-        self.assertIn('VERSION = "0.7.5"', original)
+        self.assertIn('VERSION = "0.8.0"', original)
         core_file.write_text(
-            original.replace('VERSION = "0.7.5"', 'VERSION = "0.3.1"'),
+            original.replace('VERSION = "0.8.0"', 'VERSION = "0.3.1"'),
             encoding="utf-8",
         )
 
@@ -732,7 +739,7 @@ class PackageTest(unittest.TestCase):
                 self._install(update=True)
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
-        self.assertEqual(updater.current_local_version(), "0.7.5")
+        self.assertEqual(updater.current_local_version(), "0.8.0")
 
     def test_install_fails_when_post_install_verification_fails(self):
         self._install()
@@ -740,7 +747,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.7.5"', 'VERSION = "0.3.1"'
+                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -783,7 +790,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "updated")
         self.assertEqual(result["copy"]["changed"], [])
         self.assertEqual(result["copy"]["stale"], [])
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.7.5")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.8.0")
         self.assertTrue((self.app / "MANIFEST.sha256").is_file())
 
     def test_repeated_update_of_same_version_is_still_idempotent(self):
@@ -801,7 +808,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.7.5"', 'VERSION = "0.3.1"'
+                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -812,7 +819,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
         self.assertIn(
-            'VERSION = "0.7.5"',
+            'VERSION = "0.8.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -822,7 +829,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.7.5"', 'VERSION = "0.3.1"'
+                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -833,7 +840,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertFalse((self.app / "VERSION").exists())
         self.assertIn(
-            'VERSION = "0.7.5"',
+            'VERSION = "0.8.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -843,7 +850,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.7.5"', 'VERSION = "0.3.1"'
+                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -863,8 +870,8 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual(state["status"], "ok")
         self.assertEqual(state["version_status"], "ok")
-        self.assertEqual(state["version"], "0.7.5")
-        self.assertEqual(state["expected_version"], "0.7.5")
+        self.assertEqual(state["version"], "0.8.0")
+        self.assertEqual(state["expected_version"], "0.8.0")
 
     def test_manifest_status_rejects_outdated_version(self):
         self._install()
@@ -915,7 +922,7 @@ class PackageTest(unittest.TestCase):
             )
 
         self.assertEqual(result["copy"]["status"], "unchanged")
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "0.7.5\n")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "0.8.0\n")
         self.assertEqual(package.manifest_status()["status"], "ok")
 
     def test_self_refresh_dry_run_with_stale_version_writes_nothing(self):
@@ -938,7 +945,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "would_update")
         self.assertEqual(
             result["copy"]["version_repair"],
-            {"current": "0.0.1", "expected": "0.7.5"},
+            {"current": "0.0.1", "expected": "0.8.0"},
         )
 
     def test_failed_chmod_removes_already_copied_file(self):
@@ -967,7 +974,7 @@ class PackageTest(unittest.TestCase):
     def test_manifest_status_rejects_version_symlink_and_update_replaces_it(self):
         self._install()
         target = self.app / "version-target"
-        target.write_text("0.7.5\n", encoding="utf-8")
+        target.write_text("0.8.0\n", encoding="utf-8")
         version = self.app / "VERSION"
         version.unlink()
         version.symlink_to(target)
@@ -979,7 +986,7 @@ class PackageTest(unittest.TestCase):
         self._install(update=True)
 
         self.assertFalse(version.is_symlink())
-        self.assertEqual(version.read_text(encoding="utf-8"), "0.7.5\n")
+        self.assertEqual(version.read_text(encoding="utf-8"), "0.8.0\n")
 
     def test_manifest_status_rejects_conflicting_core_versions(self):
         self._install()
@@ -1017,6 +1024,8 @@ class PackageTest(unittest.TestCase):
 
     def test_install_is_cancelled_before_any_change_when_steam_stays_open(self):
         with mock.patch.object(
+            package.steam_shortcuts, "appid_from_prefix", return_value=123456
+        ), mock.patch.object(
             package.steam_shortcuts, "wait_until_closed", return_value=False
         ):
             result = self._install()
@@ -1090,6 +1099,8 @@ class PackageTest(unittest.TestCase):
             "unrestored": [],
         }
         with mock.patch.object(
+            package.steam_shortcuts, "appid_from_prefix", return_value=123456
+        ), mock.patch.object(
             package.steam_shortcuts, "restore", return_value=restore_result
         ) as restore:
             result = package.uninstall(prefix=str(self.prefix))
@@ -1124,7 +1135,17 @@ class PackageTest(unittest.TestCase):
         self.assertTrue(foreign.is_file())
         self.assertTrue(staging.is_dir())
         self.assertEqual(settings.read_text(encoding="utf-8"), settings_text)
-        self.assertEqual((self.prefix / "pfx" / "system.reg").read_bytes(), system_reg)
+        after_reg = (self.prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+        after_lines = after_reg.splitlines()
+        # Only the OVLS-managed discovery values are removed; every other
+        # registry line (including the Vortex uninstall registration) is kept.
+        for line in system_reg.decode("utf-8").splitlines():
+            if '"client"' in line or '"AppDataPath"' in line:
+                continue
+            self.assertIn(line, after_lines)
+        self.assertFalse(
+            any('"client"' in line or '"AppDataPath"' in line for line in after_lines)
+        )
 
         repeated = package.uninstall(prefix=str(self.prefix))
         self.assertEqual(repeated["status"], "blocked")

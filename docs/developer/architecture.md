@@ -25,6 +25,7 @@ Responsible for:
 - Separate installation, update, and removal of OVLS Extension
 - Linux desktop integration, including registration and transmission of `nxm://`
 - User configuration and system diagnostics
+- For Heroic native Epic/GOG discovery, managing only OVLS-owned service data in the selected Proton prefix and OVLS data directory as needed, and removing it on uninstall; the Extension continues to apply safe Heroic discovery matches through the existing snapshot/apply flow
 
 ### Vortex Extension
 

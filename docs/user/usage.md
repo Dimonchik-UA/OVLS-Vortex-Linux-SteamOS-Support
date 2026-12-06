@@ -36,7 +36,7 @@ OVLS Manager provides five actions:
 
 ### Install / Update
 
-Use this action to (re)install the OVLS Extension in the selected Proton prefix and register the NXM handler and desktop shortcuts. For a Steam prefix, it also updates the existing Steam non-Steam shortcut and installs its Steam Library artwork; for a Heroic prefix, it updates the existing Heroic sideload Vortex entry and does not touch Steam shortcut/artwork. OVLS Manager may check GitHub Releases for updates:
+Use this action to (re)install the OVLS Extension in the selected Proton prefix and register the NXM handler and desktop shortcuts. For a Steam prefix, it also updates the existing Steam non-Steam shortcut and installs its Steam Library artwork; for a Heroic prefix, it updates the existing Heroic sideload Vortex entry and does not touch Steam shortcut/artwork. For a Heroic prefix, Install / Update may also create or update only OVLS-owned service data used for Epic/GOG discovery when applicable; this data is removed on uninstall. OVLS Manager may check GitHub Releases for updates:
 - If you decline the GitHub update, Manager can continue with a normal update from the already installed copy.
 - If the GitHub update check is unavailable (for example, offline), Manager can use the normal update path from the already installed copy.
 - If you confirm the GitHub update but download, SHA-256 verification, preparation, or installation fails, Manager reports the error; there is no automatic fallback to the normal update.
@@ -115,7 +115,7 @@ Use this action to remove OVLS components. Uninstall removes only OVLS-owned fil
 
 For a Steam prefix, Uninstall first waits up to five minutes for Steam to close (Steam is never killed or restarted). If Steam is still running after the timeout, uninstall is blocked before any component is removed. After Steam closes, OVLS restores the four shortcut fields and the four artwork files from the baseline. Shortcut fields changed after OVLS and artwork with a different hash are kept as user data and listed in the result. The Non-Steam shortcut itself is never created or deleted. If no baseline exists, OVLS tries the oldest surviving timestamped backup that contains that shortcut from before OVLS changed it and restores from that temporary copy; if none exists, it reports that the original Steam state is unknown and cannot be restored automatically.
 
-For a Heroic prefix, Uninstall waits up to five minutes for Heroic to close, then restores the OVLS-managed Heroic sideload Vortex entry from its baseline before removing OVLS components. Steam shortcut/artwork restore is not used.
+For a Heroic prefix, Uninstall waits up to five minutes for Heroic to close, then restores the OVLS-managed Heroic sideload Vortex entry from its baseline before removing OVLS components. OVLS-owned service data created for Heroic Epic/GOG discovery (if any) is removed on uninstall; your own files, settings, games and mods are not removed. Steam shortcut/artwork restore is not used.
 
 Vortex, its prefix, user mods, staging folders and user settings are **not** removed.
 

@@ -14,6 +14,11 @@ import heroic
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "heroic"
 
 
+def _write_json(path, data):
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+
+
 class TestFindHeroicConfig(unittest.TestCase):
     def test_native_priority(self):
         root = heroic.find_heroic_config(FIXTURES / "native")
@@ -107,8 +112,8 @@ class TestListHeroicGames(unittest.TestCase):
         d = tempfile.mkdtemp()
         os.makedirs(d + "/nile_config/nile", exist_ok=True)
         os.makedirs(d + "/GamesConfig", exist_ok=True)
-        json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}}, open(d + "/config.json", "w"))
-        json.dump([{"id": "nile3app", "path": "/home/deck/Games/Heroic/Nile3 Game", "title": "Nile3 Game"}], open(d + "/nile_config/nile/installed.json", "w"))
+        _write_json(d + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
+        _write_json(d + "/nile_config/nile/installed.json", [{"id": "nile3app", "path": "/home/deck/Games/Heroic/Nile3 Game", "title": "Nile3 Game"}])
         games = heroic.list_heroic_games(d)
         nile = [g for g in games if g["runner"] == "nile" and g["id"] == "nile3app"][0]
         self.assertEqual(nile["title"], "Nile3 Game")
@@ -119,8 +124,8 @@ class TestListHeroicGames(unittest.TestCase):
         d = tempfile.mkdtemp()
         os.makedirs(d + "/nile_config/nile", exist_ok=True)
         os.makedirs(d + "/GamesConfig", exist_ok=True)
-        json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}}, open(d + "/config.json", "w"))
-        json.dump([{"id": "nile3bad"}], open(d + "/nile_config/nile/installed.json", "w"))
+        _write_json(d + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
+        _write_json(d + "/nile_config/nile/installed.json", [{"id": "nile3bad"}])
         games = heroic.list_heroic_games(d)
         nile_games = [g for g in games if g["runner"] == "nile"]
         self.assertEqual(len(nile_games), 1)
@@ -131,9 +136,9 @@ class TestListHeroicGames(unittest.TestCase):
         d = tempfile.mkdtemp()
         os.makedirs(d + "/nile_config/nile", exist_ok=True)
         os.makedirs(d + "/GamesConfig", exist_ok=True)
-        json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}}, open(d + "/config.json", "w"))
+        _write_json(d + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
         # Format 3 (top-level array) takes priority
-        json.dump([{"id": "arr_game", "path": "/home/deck/Games/Heroic/Arr Game"}], open(d + "/nile_config/nile/installed.json", "w"))
+        _write_json(d + "/nile_config/nile/installed.json", [{"id": "arr_game", "path": "/home/deck/Games/Heroic/Arr Game"}])
         games = heroic.list_heroic_games(d)
         nile = [g for g in games if g["runner"] == "nile"][0]
         self.assertEqual(nile["id"], "arr_game")
@@ -158,9 +163,9 @@ class TestListHeroicGames(unittest.TestCase):
         for d in [d1, flatpak_dir]:
             os.makedirs(d + "/gog_store", exist_ok=True)
             os.makedirs(d + "/GamesConfig", exist_ok=True)
-            json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}}, open(d + "/config.json", "w"))
-        json.dump({"installed": []}, open(d1 + "/gog_store/installed.json", "w"))
-        json.dump({"installed": [{"appName": "flat_game", "install_path": "/home/deck/Games/Heroic/Flat Game", "platform": "windows"}]}, open(flatpak_dir + "/gog_store/installed.json", "w"))
+            _write_json(d + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
+        _write_json(d1 + "/gog_store/installed.json", {"installed": []})
+        _write_json(flatpak_dir + "/gog_store/installed.json", {"installed": [{"appName": "flat_game", "install_path": "/home/deck/Games/Heroic/Flat Game", "platform": "windows"}]})
         with patch.object(heroic, "find_all_heroic_configs", return_value=[__import__("pathlib").Path(d1), __import__("pathlib").Path(flatpak_dir)]):
             games = heroic.list_heroic_games()
             self.assertEqual(len(games), 1)
@@ -175,10 +180,10 @@ class TestListHeroicGames(unittest.TestCase):
         for d in [d1, flatpak_dir]:
             os.makedirs(d + "/gog_store", exist_ok=True)
             os.makedirs(d + "/GamesConfig", exist_ok=True)
-            json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}}, open(d + "/config.json", "w"))
+            _write_json(d + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
         # Same game in both
-        json.dump({"installed": [{"appName": "shared_game", "install_path": "/home/deck/Games/Heroic/Shared", "platform": "windows"}]}, open(d1 + "/gog_store/installed.json", "w"))
-        json.dump({"installed": [{"appName": "shared_game", "install_path": "/home/deck/Games/Heroic/Shared", "platform": "windows"}]}, open(flatpak_dir + "/gog_store/installed.json", "w"))
+        _write_json(d1 + "/gog_store/installed.json", {"installed": [{"appName": "shared_game", "install_path": "/home/deck/Games/Heroic/Shared", "platform": "windows"}]})
+        _write_json(flatpak_dir + "/gog_store/installed.json", {"installed": [{"appName": "shared_game", "install_path": "/home/deck/Games/Heroic/Shared", "platform": "windows"}]})
         with patch.object(heroic, "find_all_heroic_configs", return_value=[__import__("pathlib").Path(d1), __import__("pathlib").Path(flatpak_dir)]):
             games = heroic.list_heroic_games()
             self.assertEqual(len(games), 1)  # deduped
@@ -190,8 +195,8 @@ class TestListHeroicGames(unittest.TestCase):
         d2 = tempfile.mkdtemp()
         for d in [d1, d2]:
             os.makedirs(d + "/gog_store", exist_ok=True)
-            json.dump({"defaultSettings": {}}, open(d + "/config.json", "w"))
-            json.dump({"installed": []}, open(d + "/gog_store/installed.json", "w"))
+            _write_json(d + "/config.json", {"defaultSettings": {}})
+            _write_json(d + "/gog_store/installed.json", {"installed": []})
         with patch.object(heroic, "find_all_heroic_configs", return_value=[__import__("pathlib").Path(d1), __import__("pathlib").Path(d2)]):
             games = heroic.list_heroic_games()
             self.assertEqual(games, [])
@@ -208,9 +213,8 @@ class TestLegendaryAppNamePriority(unittest.TestCase):
         import tempfile, json, os
         d = tempfile.mkdtemp()
         os.makedirs(d + "/legendaryConfig/legendary", exist_ok=True)
-        json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}},
-                  open(d + "/config.json", "w"))
-        json.dump(installed, open(d + "/legendaryConfig/legendary/installed.json", "w"))
+        _write_json(d + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
+        _write_json(d + "/legendaryConfig/legendary/installed.json", installed)
         return d
 
     def test_app_name_used_when_differs_from_key(self):
@@ -291,19 +295,18 @@ class TestNativeFlatpakConflicts(unittest.TestCase):
     def _cfg(self, root, gog=None, legendary=None, games_config=None):
         import tempfile, json, os
         os.makedirs(root, exist_ok=True)
-        json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic",
-                                       "defaultWinePrefix": "/home/deck/Games/Heroic/Prefixes"}},
-                  open(root + "/config.json", "w"))
+        _write_json(root + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic",
+                                       "defaultWinePrefix": "/home/deck/Games/Heroic/Prefixes"}})
         if gog is not None:
             os.makedirs(root + "/gog_store", exist_ok=True)
-            json.dump({"installed": gog}, open(root + "/gog_store/installed.json", "w"))
+            _write_json(root + "/gog_store/installed.json", {"installed": gog})
         if legendary is not None:
             os.makedirs(root + "/legendaryConfig/legendary", exist_ok=True)
-            json.dump(legendary, open(root + "/legendaryConfig/legendary/installed.json", "w"))
+            _write_json(root + "/legendaryConfig/legendary/installed.json", legendary)
         if games_config is not None:
             os.makedirs(root + "/GamesConfig", exist_ok=True)
             for name, body in games_config.items():
-                json.dump(body, open(root + "/GamesConfig/" + name + ".json", "w"))
+                _write_json(root + "/GamesConfig/" + name + ".json", body)
         return __import__("pathlib").Path(root)
 
     def _tmp(self):
@@ -495,10 +498,10 @@ class TestHeroicStatus(unittest.TestCase):
         flatpak_dir = tempfile.mkdtemp() + "/.var/app/com.heroicgameslauncher.hgl/config/heroic"
         os.makedirs(d1 + "/gog_store", exist_ok=True)
         os.makedirs(flatpak_dir + "/gog_store", exist_ok=True)
-        json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}}, open(d1 + "/config.json", "w"))
-        json.dump({"installed": []}, open(d1 + "/gog_store/installed.json", "w"))
-        json.dump({"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}}, open(flatpak_dir + "/config.json", "w"))
-        json.dump({"installed": [{"appName": "fg", "install_path": "/home/deck/Games/Heroic/FG", "platform": "windows"}]}, open(flatpak_dir + "/gog_store/installed.json", "w"))
+        _write_json(d1 + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
+        _write_json(d1 + "/gog_store/installed.json", {"installed": []})
+        _write_json(flatpak_dir + "/config.json", {"defaultSettings": {"defaultInstallPath": "/home/deck/Games/Heroic"}})
+        _write_json(flatpak_dir + "/gog_store/installed.json", {"installed": [{"appName": "fg", "install_path": "/home/deck/Games/Heroic/FG", "platform": "windows"}]})
         with patch.object(heroic, "find_all_heroic_configs", return_value=[__import__("pathlib").Path(d1), __import__("pathlib").Path(flatpak_dir)]):
             st = heroic.heroic_status()
             self.assertTrue(st["found"])

@@ -384,9 +384,9 @@ class ReleaseCheckTests(UpdaterTestBase):
     def test_check_for_updates_http_404_returns_unknown(self):
         import urllib.error
 
-        err = urllib.error.HTTPError(updater.RELEASES_LATEST_URL, 404, "Not Found", {}, None)
-        opener = _fake_urlopen_factory({updater.RELEASES_LATEST_URL: err})
-        result = updater.check_for_updates(opener=opener, force=True, cache_file=self.state / "c.json")
+        with urllib.error.HTTPError(updater.RELEASES_LATEST_URL, 404, "Not Found", {}, None) as err:
+            opener = _fake_urlopen_factory({updater.RELEASES_LATEST_URL: err})
+            result = updater.check_for_updates(opener=opener, force=True, cache_file=self.state / "c.json")
         self.assertEqual(result.status, "unknown")
 
     def test_check_for_updates_invalid_json_returns_unknown(self):

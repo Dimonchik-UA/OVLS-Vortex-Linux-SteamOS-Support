@@ -19,6 +19,7 @@ from pathlib import Path
 
 import desktop
 import extension_installer
+import heroic_discovery
 import layout
 import registry
 import steam
@@ -501,6 +502,13 @@ def uninstall(prefix_path, with_desktop=False, applications_dir=None):
         raise ValueError("Vortex is running for this prefix; close it before uninstalling")
     removed = extension_installer.remove_extension(prefix_path)
     legacy_ipc = extension_installer.remove_legacy_ipc_data(prefix_path)
+    try:
+        # Remove only OVLS-owned managed discovery records (marker-verified
+        # GOG sections, Epic manifests in the OVLS managed directory and the
+        # managed shared values). Never blocks the rest of the uninstall.
+        managed_discovery = heroic_discovery.purge_managed_data(prefix_path)
+    except Exception as exc:
+        managed_discovery = {"status": "error", "reason": str(exc)}
     desktop_result = (
         desktop.remove_handler(applications_dir=applications_dir)
         if with_desktop
@@ -511,6 +519,7 @@ def uninstall(prefix_path, with_desktop=False, applications_dir=None):
         "installation": info,
         "extension": removed,
         "legacy_ipc": legacy_ipc,
+        "managed_discovery": managed_discovery,
         "nxm_handler": desktop_result,
         "steam_library": _steam_library_state(prefix_path),
         "vortex_registry": {"status": "kept", "key": registry.UNINSTALL_KEY},

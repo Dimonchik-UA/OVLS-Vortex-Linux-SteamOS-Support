@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src", "l
 
 import heroic
 import heroic_discovery
+import registry
 
 
 def _write_json(path, data):
@@ -54,6 +55,9 @@ def _make_heroic_config(tmp: Path, games_layout: dict) -> Path:
     legendary_installed = games_layout.get("legendary_installed")
     if legendary_installed is not None:
         _write_json(cfg / "legendaryConfig" / "legendary" / "installed.json", legendary_installed)
+    legendary_metadata = games_layout.get("legendary_metadata")
+    if legendary_metadata is not None:
+        _write_json(cfg / "legendaryConfig" / "legendary" / "metadata" / "epic1.json", legendary_metadata)
     legendary_library = games_layout.get("legendary_library")
     if legendary_library is not None:
         _write_json(cfg / "store_cache" / "legendary_library.json", legendary_library)
@@ -278,7 +282,7 @@ class HeroicDiscoverySnapshotTest(unittest.TestCase):
                 "games": [],
                 "errors": [],
             }
-            heroic_discovery.write_snapshot_atomic(target, snap)
+            heroic_discovery._write_bytes_atomic(target, heroic_discovery.snapshot_bytes(snap))
             self.assertTrue(target.is_file())
             loaded = json.loads(target.read_text(encoding="utf-8"))
             self.assertEqual(loaded["schema_version"], 1)
@@ -318,8 +322,754 @@ class HeroicDiscoverySnapshotTest(unittest.TestCase):
             self.assertTrue(any(e["reason"] == "unmappable_windows_path" for e in snap["errors"]))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class HeroicDiscoverySyncTest(unittest.TestCase):
+    def test_sync_epic_writes_manifest_and_appdata_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            game_dir = tmp / "Games" / "Heroic" / "Epic Game"
+            game_dir.mkdir(parents=True)
+            (game_dir / "Fallout4.exe").write_bytes(b"stub")
+            cfg = _make_heroic_config(
+                tmp,
+                {
+                    "legendary_installed": {
+                        "epic1": {
+                            "app_name": "epic1",
+                            "title": "Epic Test",
+                            "install_path": str(game_dir),
+                            "platform": "Windows",
+                            "executable": "Fallout4.exe",
+                        }
+                    },
+                    "legendary_metadata": {
+                        "asset_infos": {
+                            "Windows": {
+                                "app_name": "epic1",
+                                "asset_id": "epic1",
+                                "build_version": "1.0.0",
+                                "catalog_item_id": "c80a76de890145edbe0d41679dbccc66",
+                                "label_name": "Live-Windows",
+                                "namespace": "b7b42e2078524ab386a8b2a9856ef557",
+                                "sidecar_rev": 0,
+                            }
+                        }
+                    },
+                },
+            )
+            snap = heroic_discovery.build_snapshot(str(prefix), heroic_config_dir=str(cfg))
+            self.assertEqual(len(snap["games"]), 1)
+            game = snap["games"][0]
+            managed_dir = tmp / "ovls"
+            result = heroic_discovery.sync_epic_games(str(prefix), home=tmp, games=[game], managed_dir=managed_dir)
+            epic = result["epic"]
+            self.assertEqual(len(epic), 1)
+            epic_root = managed_dir / "epic"
+            manifest = epic_root / "Manifests" / "epic1.item"
+            self.assertTrue(manifest.is_file())
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(data["AppName"], "epic1")
+            self.assertEqual(data["DisplayName"], "Epic Test")
+            self.assertEqual(data["LaunchExecutable"], "Fallout4.exe")
+            self.assertEqual(data["CatalogItemId"], "c80a76de890145edbe0d41679dbccc66")
+            self.assertEqual(data["CatalogNamespace"], "b7b42e2078524ab386a8b2a9856ef557")
+            self.assertTrue(str(data["InstallLocation"]).startswith("Z:\\"))
+            reg_text = (prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+            self.assertIn("[Software", reg_text)
+            self.assertIn("EpicGamesLauncher", reg_text)
+            self.assertIn("AppDataPath", reg_text)
+
+    def test_sync_epic_missing_executable_skips_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            game_dir = tmp / "Games" / "Heroic" / "Epic Game"
+            nested = game_dir / "Binaries" / "Win64"
+            nested.mkdir(parents=True)
+            (nested / "PVRTexTool.exe").write_bytes(b"stub")
+            cfg = _make_heroic_config(
+                tmp,
+                {
+                    "legendary_installed": {
+                        "epic1": {
+                            "app_name": "epic1",
+                            "title": "Epic Test",
+                            "install_path": str(game_dir),
+                            "platform": "Windows",
+                        }
+                    },
+                    "legendary_metadata": {
+                        "asset_infos": {
+                            "Windows": {
+                                "app_name": "epic1",
+                                "asset_id": "epic1",
+                                "build_version": "1.0.0",
+                                "catalog_item_id": "c80a76de890145edbe0d41679dbccc66",
+                                "label_name": "Live-Windows",
+                                "namespace": "b7b42e2078524ab386a8b2a9856ef557",
+                                "sidecar_rev": 0,
+                            }
+                        }
+                    },
+                },
+            )
+            snap = heroic_discovery.build_snapshot(str(prefix), heroic_config_dir=str(cfg))
+            game = snap["games"][0]
+            result = heroic_discovery.sync_epic_games(str(prefix), home=tmp, games=[game], managed_dir=tmp / "ovls")
+            # No executable in Heroic and no safe fallback -> no .item at all;
+            # a random nested .exe is never substituted.
+            self.assertEqual(result["epic"], [])
+            self.assertTrue(any(e["reason"] == "missing_epic_launch_executable" for e in result["errors"]))
+            self.assertFalse((tmp / "ovls" / "epic" / "Manifests" / "epic1.item").exists())
+
+    def test_sync_epic_missing_install_location_skips_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            game = {
+                "runner": "legendary",
+                "heroic_id": "epic1",
+                "title": "Epic Test",
+                "catalog_item_id": "c80a76de890145edbe0d41679dbccc66",
+                "catalog_namespace": "b7b42e2078524ab386a8b2a9856ef557",
+                "executable": "Fallout4.exe",
+            }
+            result = heroic_discovery.sync_epic_games(str(prefix), home=tmp, games=[game], managed_dir=tmp / "ovls")
+            self.assertEqual(result["epic"], [])
+            self.assertTrue(any(e["reason"] == "missing_epic_install_location" for e in result["errors"]))
+            self.assertFalse((tmp / "ovls" / "epic" / "Manifests" / "epic1.item").exists())
+
+    def test_sync_epic_missing_catalog_ids_skips_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            game_dir = tmp / "Games" / "Heroic" / "Epic Game"
+            game_dir.mkdir(parents=True)
+            (game_dir / "Fallout4.exe").write_bytes(b"stub")
+            cfg = _make_heroic_config(
+                tmp,
+                {
+                    "legendary_installed": {
+                        "epic1": {
+                            "app_name": "epic1",
+                            "title": "Epic Test",
+                            "install_path": str(game_dir),
+                            "platform": "Windows",
+                            "executable": "Fallout4.exe",
+                        }
+                    },
+                },
+            )
+            snap = heroic_discovery.build_snapshot(str(prefix), heroic_config_dir=str(cfg))
+            game = snap["games"][0]
+            result = heroic_discovery.sync_epic_games(str(prefix), home=tmp, games=[game], managed_dir=tmp / "ovls")
+            self.assertEqual(result["epic"], [])
+            self.assertTrue(any(e["reason"] == "missing_epic_catalog_ids" for e in result["errors"]))
+            epic_root = tmp / "ovls" / "epic"
+            self.assertFalse((epic_root / "Manifests" / "epic1.item").exists())
+
+    def test_sync_gog_writes_client_and_game_entries(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            gog_dir = tmp / "Games" / "Heroic" / "GOG Game"
+            gog_dir.mkdir(parents=True)
+            cfg = _make_heroic_config(
+                tmp,
+                {
+                    "gog_installed": {
+                        "installed": [{"appName": "12345", "install_path": str(gog_dir), "platform": "windows"}]
+                    },
+                    "gog_library": {"games": [{"appName": "12345", "title": "GOG Test"}]},
+                },
+            )
+            snap = heroic_discovery.build_snapshot(str(prefix), heroic_config_dir=str(cfg))
+            gog_games = [g for g in snap["games"] if g["runner"] == "gog"]
+            self.assertEqual(len(gog_games), 1)
+            managed_dir = tmp / "ovls"
+            result = heroic_discovery.sync_gog_games(str(prefix), home=tmp, games=gog_games, managed_dir=managed_dir)
+            self.assertEqual(len(result["gog"]), 1)
+            self.assertIsNotNone(result["client"])
+            reg_text = (prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+            self.assertIn("GalaxyClient", reg_text)
+            self.assertIn("ovls-12345", reg_text)
+            self.assertIn('"gameID"="12345"', reg_text)
+            self.assertIn('"startMenu"="GOG Test"', reg_text)
+
+    def test_sync_gog_skips_existing_game_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text(
+                "WINE REGISTRY Version 2\n"
+                "[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\1711230643] 1791559462\n"
+                '"gameID"="1711230643"\n'
+                '"path"="C:\\\\Program Files (x86)\\\\GOG Galaxy\\\\Games\\\\Game"\n',
+                encoding="utf-8",
+            )
+            game = {
+                "runner": "gog",
+                "heroic_id": "1711230643",
+                "title": "GOG Test",
+                "windows_install_path": "Z:\\Games\\Heroic\\GOG Game",
+            }
+            result = heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp, games=[game], managed_dir=tmp / "ovls"
+            )
+            self.assertEqual(len(result["gog"]), 1)
+            entry = result["gog"][0]
+            self.assertEqual(entry["status"], "skipped_duplicate_game_id")
+            self.assertIn(
+                "Software\\Wow6432Node\\GOG.com\\Games\\1711230643",
+                entry["existing_sections"],
+            )
+            self.assertIsNone(entry["registry"])
+            reg_text = (prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+            self.assertNotIn("ovls-1711230643", reg_text)
+            # The user entry is untouched.
+            self.assertIn("[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\1711230643]", reg_text)
+            self.assertIn('"gameID"="1711230643"', reg_text)
+            self.assertIn('"path"="C:\\\\Program Files (x86)\\\\GOG Galaxy\\\\Games\\\\Game"', reg_text)
+
+    def test_sync_gog_second_run_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            system_reg = prefix / "pfx" / "system.reg"
+            system_reg.write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            game = {
+                "runner": "gog",
+                "heroic_id": "12345",
+                "title": "GOG Test",
+                "windows_install_path": "Z:\\Games\\Heroic\\GOG Game",
+            }
+            first = heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp, games=[game], managed_dir=tmp / "ovls"
+            )
+            after_first = system_reg.read_bytes()
+            second = heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp, games=[game], managed_dir=tmp / "ovls"
+            )
+            self.assertEqual(system_reg.read_bytes(), after_first)
+            self.assertEqual(first["gog"][0]["registry"]["status"], "ok")
+            self.assertEqual(second["gog"][0]["registry"]["status"], "ok")
+            self.assertFalse(second["gog"][0]["registry"]["written"])
+
+    def test_sync_gog_multiple_games_skips_only_duplicate(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text(
+                "WINE REGISTRY Version 2\n"
+                "[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\111] 1791559462\n"
+                '"gameID"="111"\n',
+                encoding="utf-8",
+            )
+            games = [
+                {"runner": "gog", "heroic_id": "111", "title": "Existing",
+                 "windows_install_path": "Z:\\Games\\Heroic\\Existing"},
+                {"runner": "gog", "heroic_id": "222", "title": "New",
+                 "windows_install_path": "Z:\\Games\\Heroic\\New"},
+            ]
+            result = heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp, games=games, managed_dir=tmp / "ovls"
+            )
+            by_id = {entry["heroic_id"]: entry for entry in result["gog"]}
+            self.assertEqual(by_id["111"]["status"], "skipped_duplicate_game_id")
+            self.assertEqual(by_id["222"]["registry"]["status"], "ok")
+            reg_text = (prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+            self.assertNotIn("ovls-111", reg_text)
+            self.assertIn("ovls-222", reg_text)
+            self.assertIn('"gameID"="111"', reg_text)
+            self.assertIn('"gameID"="222"', reg_text)
+
+    def test_sync_managed_games_dispatches_epic_and_gog(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            epic_dir = tmp / "Games" / "Heroic" / "Epic Game"
+            epic_dir.mkdir(parents=True)
+            gog_dir = tmp / "Games" / "Heroic" / "GOG Game"
+            gog_dir.mkdir(parents=True)
+            cfg = _make_heroic_config(
+                tmp,
+                {
+                    "legendary_installed": {
+                        "epic1": {
+                            "app_name": "epic1",
+                            "title": "Epic Test",
+                            "install_path": str(epic_dir),
+                            "platform": "Windows",
+                            "executable": "Fallout4.exe",
+                        }
+                    },
+                    "legendary_metadata": {
+                        "asset_infos": {
+                            "Windows": {
+                                "app_name": "epic1",
+                                "asset_id": "epic1",
+                                "build_version": "1.0.0",
+                                "catalog_item_id": "c80a76de890145edbe0d41679dbccc66",
+                                "label_name": "Live-Windows",
+                                "namespace": "b7b42e2078524ab386a8b2a9856ef557",
+                                "sidecar_rev": 0,
+                            }
+                        }
+                    },
+                    "gog_installed": {
+                        "installed": [{"appName": "12345", "install_path": str(gog_dir), "platform": "windows"}]
+                    },
+                    "gog_library": {"games": [{"appName": "12345", "title": "GOG Test"}]},
+                },
+            )
+            snap = heroic_discovery.build_snapshot(str(prefix), heroic_config_dir=str(cfg))
+            result = heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp, games=snap["games"], managed_dir=tmp / "ovls"
+            )
+            self.assertEqual(len(result["epic"]), 1)
+            self.assertEqual(len(result["gog"]), 1)
+            self.assertEqual(result["errors"], [])
+
+    # ------------------------------------------------------------------
+    # Update, ownership and cleanup
+    # ------------------------------------------------------------------
+
+    def _epic_game(self, tmp, game_id, exe="game.exe", folder=None):
+        game_dir = tmp / "Games" / (folder or game_id)
+        game_dir.mkdir(parents=True)
+        (game_dir / exe).write_bytes(b"stub")
+        return {
+            "runner": "legendary",
+            "heroic_id": game_id,
+            "title": f"Epic {game_id}",
+            "catalog_item_id": "c80a76de890145edbe0d41679dbccc66",
+            "catalog_namespace": "b7b42e2078524ab386a8b2a9856ef557",
+            "linux_install_path": str(game_dir),
+            "executable": exe,
+        }
+
+    def _gog_game(self, game_id, path):
+        return {
+            "runner": "gog",
+            "heroic_id": game_id,
+            "title": f"GOG {game_id}",
+            "windows_install_path": path,
+        }
+
+    def test_sync_epic_updates_changed_install_path_and_executable(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            item = managed / "epic" / "Manifests" / "epic1.item"
+            heroic_discovery.sync_epic_games(
+                str(prefix), home=tmp,
+                games=[self._epic_game(tmp, "epic1", "a.exe", folder="A")],
+                managed_dir=managed,
+            )
+            first = json.loads(item.read_text(encoding="utf-8"))
+            heroic_discovery.sync_epic_games(
+                str(prefix), home=tmp,
+                games=[self._epic_game(tmp, "epic1", "b.exe", folder="B")],
+                managed_dir=managed,
+            )
+            second = json.loads(item.read_text(encoding="utf-8"))
+            self.assertNotEqual(first["InstallLocation"], second["InstallLocation"])
+            self.assertTrue(second["InstallLocation"].endswith("B"))
+            self.assertEqual(second["LaunchExecutable"], "b.exe")
+
+    def test_sync_gog_updates_changed_install_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp,
+                games=[self._gog_game("111", "Z:\\Games\\One")], managed_dir=managed,
+            )
+            heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp,
+                games=[self._gog_game("111", "Z:\\Games\\Two")], managed_dir=managed,
+            )
+            values = registry.read_section_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-111"
+            )
+            self.assertEqual(values["path"], "Z:\\Games\\Two")
+
+    def test_sync_gog_writes_ownership_marker(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp,
+                games=[self._gog_game("111", "Z:\\Games\\One")], managed_dir=tmp / "ovls",
+            )
+            values = registry.read_section_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-111"
+            )
+            self.assertEqual(
+                values[heroic_discovery.MANAGED_MARKER_NAME],
+                heroic_discovery.MANAGED_MARKER_VALUE,
+            )
+
+    def test_sync_gog_skips_unowned_ovls_section(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            registry.ensure_reg_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-111",
+                {"gameID": "999", "path": "C:\\User\\Game", "startMenu": "User Game"},
+            )
+            result = heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp,
+                games=[self._gog_game("111", "Z:\\Games\\One")], managed_dir=tmp / "ovls",
+            )
+            self.assertEqual(result["gog"][0]["status"], "skipped_unowned_section")
+            values = registry.read_section_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-111"
+            )
+            self.assertEqual(values["gameID"], "999")
+            self.assertEqual(values["path"], "C:\\User\\Game")
+            self.assertNotIn(heroic_discovery.MANAGED_MARKER_NAME, values)
+
+    def test_sync_gog_upgrades_legacy_unmarked_section(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            registry.ensure_reg_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-111",
+                {"gameID": "111", "path": "Z:\\Old", "startMenu": "Old"},
+            )
+            heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp,
+                games=[self._gog_game("111", "Z:\\New")], managed_dir=tmp / "ovls",
+            )
+            values = registry.read_section_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-111"
+            )
+            self.assertEqual(values["path"], "Z:\\New")
+            self.assertEqual(
+                values[heroic_discovery.MANAGED_MARKER_NAME],
+                heroic_discovery.MANAGED_MARKER_VALUE,
+            )
+
+    def test_cleanup_removes_only_stale_managed_records(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            epic_keep = self._epic_game(tmp, "epic1", folder="EpicOne")
+            epic_stale = self._epic_game(tmp, "epic2", folder="EpicTwo")
+            gog_keep = self._gog_game("111", "Z:\\Games\\One")
+            gog_stale = self._gog_game("222", "Z:\\Games\\Two")
+            heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp,
+                games=[epic_keep, epic_stale, gog_keep, gog_stale], managed_dir=managed,
+            )
+            manifests = managed / "epic" / "Manifests"
+            self.assertTrue((manifests / "epic1.item").is_file())
+            self.assertTrue((manifests / "epic2.item").is_file())
+            result = heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp, games=[epic_keep, gog_keep], managed_dir=managed,
+                cleanup=True,
+            )
+            self.assertFalse((manifests / "epic2.item").exists())
+            self.assertTrue((manifests / "epic1.item").is_file())
+            reg_text = (prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+            self.assertNotIn("ovls-222", reg_text)
+            self.assertIn("ovls-111", reg_text)
+            self.assertEqual(result["cleanup"]["gog_removed"], [
+                r"Software\Wow6432Node\GOG.com\Games\ovls-222"
+            ])
+            self.assertEqual(result["cleanup"]["errors"], [])
+
+    def test_cleanup_keeps_unowned_and_mismatched_sections(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            system_reg = prefix / "pfx" / "system.reg"
+            system_reg.write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            # No marker: a legacy/foreign section is never removed.
+            registry.ensure_reg_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-777",
+                {"gameID": "777", "path": "C:\\User\\Seven"},
+            )
+            # Marker present but gameID does not match the section suffix.
+            registry.ensure_reg_values(
+                prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-778",
+                {
+                    "gameID": "999",
+                    "path": "C:\\User\\Nine",
+                    heroic_discovery.MANAGED_MARKER_NAME: heroic_discovery.MANAGED_MARKER_VALUE,
+                },
+            )
+            before = system_reg.read_bytes()
+            result = heroic_discovery.cleanup_managed_games(str(prefix), home=tmp, games=[])
+            self.assertEqual(system_reg.read_bytes(), before)
+            self.assertEqual(result["gog_removed"], [])
+            # Only the marked section is considered; the unmarked one is never
+            # even a cleanup candidate.
+            self.assertEqual(
+                result["gog_kept"], [r"Software\Wow6432Node\GOG.com\Games\ovls-778"]
+            )
+
+    def test_cleanup_keeps_foreign_sections_and_protected_ids(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            system_reg = prefix / "pfx" / "system.reg"
+            system_reg.write_text(
+                "WINE REGISTRY Version 2\n"
+                "[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\1711230643] 1791559462\n"
+                '"gameID"="1711230643"\n'
+                '"path"="C:\\\\GOG Galaxy\\\\Game"\n',
+                encoding="utf-8",
+            )
+            heroic_discovery.sync_gog_games(
+                str(prefix), home=tmp,
+                games=[self._gog_game("111", "Z:\\Games\\One")], managed_dir=tmp / "ovls",
+            )
+            result = heroic_discovery.cleanup_managed_games(
+                str(prefix), home=tmp, games=[], protected_ids=["111"]
+            )
+            reg_text = system_reg.read_text(encoding="utf-8")
+            self.assertIn("Games\\\\1711230643", reg_text)
+            self.assertIn("ovls-111", reg_text)
+            self.assertEqual(result["gog_removed"], [])
+
+    def test_cleanup_clears_shared_keys_only_without_games(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            epic = self._epic_game(tmp, "epic1")
+            gog = self._gog_game("111", "Z:\\Games\\One")
+            heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp, games=[epic, gog], managed_dir=managed,
+            )
+            self.assertIn(
+                "AppDataPath",
+                registry.read_section_values(prefix, heroic_discovery.EPIC_LAUNCHER_KEY),
+            )
+            self.assertIn(
+                "client",
+                registry.read_section_values(prefix, heroic_discovery.GOG_CLIENT_KEY),
+            )
+            # Games still present: shared values stay.
+            heroic_discovery.cleanup_managed_games(
+                str(prefix), home=tmp, games=[epic, gog], managed_dir=managed,
+            )
+            self.assertIn(
+                "AppDataPath",
+                registry.read_section_values(prefix, heroic_discovery.EPIC_LAUNCHER_KEY),
+            )
+            # No games left: shared values are removed.
+            result = heroic_discovery.cleanup_managed_games(
+                str(prefix), home=tmp, games=[], managed_dir=managed,
+            )
+            self.assertNotIn(
+                "AppDataPath",
+                registry.read_section_values(prefix, heroic_discovery.EPIC_LAUNCHER_KEY) or {},
+            )
+            self.assertNotIn(
+                "client",
+                registry.read_section_values(prefix, heroic_discovery.GOG_CLIENT_KEY) or {},
+            )
+            self.assertEqual(result["shared"]["epic_appdata_path"], "removed")
+            self.assertEqual(result["shared"]["gog_client"], "removed")
+
+    def test_sync_epic_does_not_rewrite_unchanged_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            game = self._epic_game(tmp, "epic1")
+            heroic_discovery.sync_epic_games(
+                str(prefix), home=tmp, games=[game], managed_dir=managed,
+            )
+            with mock.patch.object(heroic_discovery, "_write_bytes_atomic") as writer:
+                heroic_discovery.sync_epic_games(
+                    str(prefix), home=tmp, games=[game], managed_dir=managed,
+                )
+            writer.assert_not_called()
+
+    def test_sync_without_z_mapping_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "dosdevices" / "z:").unlink()
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            epic = self._epic_game(tmp, "epic1")
+            epic["windows_install_path"] = "C:\\Epic\\Game"
+            gog = self._gog_game("111", None)
+            gog["linux_install_path"] = str(tmp / "Games" / "EpicOne")
+            result = heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp, games=[epic, gog], managed_dir=tmp / "ovls",
+            )
+            self.assertIsNone(result["client"])
+            self.assertEqual(result["gog"][0]["registry"]["status"], "ok")
+            self.assertIsNone(result["epic"][0]["app_data_path"])
+
+    def test_sync_without_registry_reports_status(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            epic = self._epic_game(tmp, "epic1")
+            gog = self._gog_game("111", "Z:\\Games\\One")
+            result = heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp, games=[epic, gog], managed_dir=tmp / "ovls",
+            )
+            self.assertEqual(result["gog"][0]["registry"]["status"], "no_registry")
+            self.assertEqual(result["client"]["status"], "no_registry")
+            self.assertEqual(result["epic"][0]["registry"]["status"], "no_registry")
+            self.assertTrue((tmp / "ovls" / "epic" / "Manifests" / "epic1.item").is_file())
+
+    def test_cleanup_keeps_foreign_shared_values(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            registry.ensure_reg_values(
+                prefix, heroic_discovery.EPIC_LAUNCHER_KEY,
+                {"AppDataPath": "C:\\ProgramData\\Epic\\Data"},
+            )
+            registry.ensure_reg_values(
+                prefix, heroic_discovery.GOG_CLIENT_KEY,
+                {"client": "C:\\Program Files (x86)\\GOG Galaxy"},
+            )
+            result = heroic_discovery.cleanup_managed_games(
+                str(prefix), home=tmp, games=[], managed_dir=tmp / "ovls"
+            )
+            self.assertEqual(result["shared"]["epic_appdata_path"], "not_owned")
+            self.assertEqual(result["shared"]["gog_client"], "not_owned")
+            self.assertEqual(
+                registry.read_section_values(prefix, heroic_discovery.EPIC_LAUNCHER_KEY)["AppDataPath"],
+                "C:\\ProgramData\\Epic\\Data",
+            )
+            self.assertEqual(
+                registry.read_section_values(prefix, heroic_discovery.GOG_CLIENT_KEY)["client"],
+                "C:\\Program Files (x86)\\GOG Galaxy",
+            )
+
+    def test_cleanup_dry_run_reports_without_writing(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            system_reg = prefix / "pfx" / "system.reg"
+            system_reg.write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp,
+                games=[self._epic_game(tmp, "epic1"), self._gog_game("111", "Z:\\Games\\One")],
+                managed_dir=managed,
+            )
+            before = system_reg.read_bytes()
+            item = managed / "epic" / "Manifests" / "epic1.item"
+            result = heroic_discovery.cleanup_managed_games(
+                str(prefix), home=tmp, games=[], managed_dir=managed, dry_run=True
+            )
+            self.assertEqual(system_reg.read_bytes(), before)
+            self.assertTrue(item.is_file())
+            self.assertEqual(
+                result["gog_removed"], [r"Software\Wow6432Node\GOG.com\Games\ovls-111"]
+            )
+            self.assertEqual(result["epic_removed"], [str(item)])
+
+    def test_cleanup_without_registry_reports_no_registry(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            result = heroic_discovery.cleanup_managed_games(
+                str(prefix), home=tmp, games=[], managed_dir=tmp / "ovls"
+            )
+            self.assertEqual(result["errors"], [])
+            self.assertEqual(result["shared"]["epic_appdata_path"], "no_registry")
+            self.assertEqual(result["shared"]["gog_client"], "no_registry")
+
+    def test_purge_managed_data_removes_owned_and_keeps_foreign(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text(
+                "WINE REGISTRY Version 2\n"
+                "[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\1711230643] 1791559462\n"
+                '"gameID"="1711230643"\n'
+                '"path"="C:\\\\User\\\\Game"\n',
+                encoding="utf-8",
+            )
+            managed = tmp / "ovls"
+            heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp,
+                games=[self._epic_game(tmp, "epic1"), self._gog_game("111", "Z:\\Games\\One")],
+                managed_dir=managed,
+            )
+            item = managed / "epic" / "Manifests" / "epic1.item"
+            self.assertTrue(item.is_file())
+
+            result = heroic_discovery.purge_managed_data(
+                str(prefix), home=tmp, managed_dir=managed
+            )
+
+            self.assertFalse(item.exists())
+            self.assertFalse((managed / "epic").exists())
+            self.assertEqual(
+                result["gog_removed"], [r"Software\Wow6432Node\GOG.com\Games\ovls-111"]
+            )
+            reg_text = (prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+            self.assertNotIn("ovls-111", reg_text)
+            self.assertIn("Games\\\\1711230643", reg_text)
+            self.assertNotIn("AppDataPath", reg_text)
+            self.assertNotIn('"client"', reg_text)
+
+    def test_purge_managed_data_dry_run_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            system_reg = prefix / "pfx" / "system.reg"
+            system_reg.write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp,
+                games=[self._gog_game("111", "Z:\\Games\\One")], managed_dir=managed,
+            )
+            before = system_reg.read_bytes()
+            result = heroic_discovery.purge_managed_data(
+                str(prefix), home=tmp, managed_dir=managed, dry_run=True
+            )
+            self.assertEqual(system_reg.read_bytes(), before)
+            self.assertIn(r"Software\Wow6432Node\GOG.com\Games\ovls-111", result["gog_removed"])
+            self.assertTrue((managed / "gog").exists() is False)  # never created
+
+    def test_empty_games_keep_records_without_cleanup_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            prefix = _make_prefix(tmp)
+            (prefix / "pfx" / "system.reg").write_text("WINE REGISTRY Version 2\n", encoding="utf-8")
+            managed = tmp / "ovls"
+            heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp, games=[self._gog_game("111", "Z:\\Games\\One")],
+                managed_dir=managed,
+            )
+            heroic_discovery.sync_managed_games(
+                str(prefix), home=tmp, games=[], managed_dir=managed,
+            )
+            self.assertIn(
+                "ovls-111", (prefix / "pfx" / "system.reg").read_text(encoding="utf-8")
+            )
 
 
 class HeroicDiscoveryExtensionIntegrationTest(unittest.TestCase):
@@ -348,7 +1098,6 @@ class HeroicDiscoveryExtensionIntegrationTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_install_writes_heroic_discovery_snapshot(self):
-        import shutil
         import extension_installer
 
         result = extension_installer.install_extension(
@@ -397,6 +1146,135 @@ class HeroicDiscoveryExtensionIntegrationTest(unittest.TestCase):
         result = extension_installer.refresh_heroic_snapshot(str(self.prefix), home=self.home)
         self.assertEqual(result["status"], "written")
         self.assertTrue(snap_path.is_file())
+
+    def test_install_extension_runs_managed_sync(self):
+        import extension_installer
+
+        with mock.patch.object(
+            heroic_discovery,
+            "sync_managed_games",
+            return_value={"epic": [], "gog": [], "client": None, "errors": []},
+        ) as sync:
+            extension_installer.install_extension(
+                str(self.ext_source), str(self.prefix), home=self.home
+            )
+        sync.assert_called_once()
+        args, kwargs = sync.call_args
+        self.assertEqual(args[0], str(self.prefix))
+        self.assertEqual(kwargs["home"], self.home)
+        self.assertEqual(kwargs["games"], [])
+
+    def test_refresh_heroic_snapshot_returns_sync_result(self):
+        import extension_installer
+
+        extension_installer.install_extension(
+            str(self.ext_source), str(self.prefix), home=self.home
+        )
+        (self.target / "heroic-discovery.json").unlink()
+        marker = {"epic": [], "gog": [], "client": None, "errors": []}
+        with mock.patch.object(heroic_discovery, "sync_managed_games", return_value=marker):
+            result = extension_installer.refresh_heroic_snapshot(str(self.prefix), home=self.home)
+        self.assertEqual(result["status"], "written")
+        self.assertEqual(result["sync"], marker)
+
+    def test_refresh_reports_error_when_sync_fails(self):
+        import extension_installer
+
+        extension_installer.install_extension(
+            str(self.ext_source), str(self.prefix), home=self.home
+        )
+        with mock.patch.object(
+            heroic_discovery, "sync_managed_games", side_effect=RuntimeError("boom")
+        ):
+            result = extension_installer.refresh_heroic_snapshot(str(self.prefix), home=self.home)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("boom", result["reason"])
+
+    def test_install_continues_when_sync_fails(self):
+        import extension_installer
+
+        with mock.patch.object(
+            heroic_discovery, "sync_managed_games", side_effect=RuntimeError("boom")
+        ):
+            result = extension_installer.install_extension(
+                str(self.ext_source), str(self.prefix), home=self.home
+            )
+        self.assertEqual(result["status"], "installed")
+        self.assertTrue((self.target / "heroic-discovery.json").is_file())
+
+    def _managed_section(self):
+        import registry
+
+        (self.prefix / "pfx" / "system.reg").write_text(
+            "WINE REGISTRY Version 2\n", encoding="utf-8"
+        )
+        registry.ensure_reg_values(
+            self.prefix,
+            r"Software\Wow6432Node\GOG.com\Games\ovls-777",
+            {
+                "gameID": "777",
+                "path": "C:\\Old\\Game",
+                heroic_discovery.MANAGED_MARKER_NAME: heroic_discovery.MANAGED_MARKER_VALUE,
+            },
+        )
+
+    def test_refresh_skips_cleanup_when_heroic_absent(self):
+        import extension_installer
+        import registry
+
+        extension_installer.install_extension(
+            str(self.ext_source), str(self.prefix), home=self.home
+        )
+        self._managed_section()
+        result = extension_installer.refresh_heroic_snapshot(str(self.prefix), home=self.home)
+        self.assertIn(result["status"], ("unchanged", "written"))
+        values = registry.read_section_values(
+            self.prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-777"
+        )
+        self.assertEqual(values["gameID"], "777")
+
+    def test_refresh_blocks_cleanup_when_heroic_store_unreadable(self):
+        import extension_installer
+        import registry
+
+        extension_installer.install_extension(
+            str(self.ext_source), str(self.prefix), home=self.home
+        )
+        self._managed_section()
+        cfg = _make_heroic_config(self.tmp, {})
+        (cfg / "gog_store").mkdir(exist_ok=True)
+        (cfg / "gog_store" / "installed.json").write_text("{broken", encoding="utf-8")
+        with mock.patch.object(heroic, "find_all_heroic_configs", return_value=[cfg]), \
+                mock.patch.object(
+                    heroic_discovery, "managed_data_dir", return_value=self.tmp / "ovls"
+                ):
+            result = extension_installer.refresh_heroic_snapshot(str(self.prefix), home=self.home)
+        self.assertIn(result["status"], ("unchanged", "written"))
+        values = registry.read_section_values(
+            self.prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-777"
+        )
+        self.assertEqual(values["gameID"], "777")
+
+    def test_refresh_cleans_stale_records_when_heroic_present(self):
+        import extension_installer
+        import registry
+
+        extension_installer.install_extension(
+            str(self.ext_source), str(self.prefix), home=self.home
+        )
+        self._managed_section()
+        cfg = _make_heroic_config(self.tmp, {})
+        with mock.patch.object(heroic, "find_all_heroic_configs", return_value=[cfg]), \
+                mock.patch.object(
+                    heroic_discovery, "managed_data_dir", return_value=self.tmp / "ovls"
+                ):
+            result = extension_installer.refresh_heroic_snapshot(str(self.prefix), home=self.home)
+        self.assertIn(result["status"], ("unchanged", "written"))
+        self.assertIsNone(
+            registry.read_section_values(
+                self.prefix, r"Software\Wow6432Node\GOG.com\Games\ovls-777"
+            )
+        )
 
 
 class HeroicDiscoveryConflictTest(unittest.TestCase):

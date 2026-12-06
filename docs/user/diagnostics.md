@@ -87,6 +87,10 @@ This means your staging folder is on a different filesystem volume than your gam
 
 OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe` in your selected prefix. OVLS accepts a prefix from the config, a known location, or the Steam `compatdata/*` scan in the main root and in mounted additional libraries only when both `pfx/drive_c/users/` and `Vortex.exe` are present. If nothing is found, Install offers a directory chooser; **Select Vortex prefix (pfx)** always opens it. **Solution:** Install the official Vortex by adding `vortex-setup-*.exe` as a non-Steam game and running it once with a Proton compatibility tool (DW-Proton or GE-Proton are recommended, but not required), or pass `--prefix /path/to/compatdata` explicitly. If another valid prefix is already installed, open **Select Vortex prefix (pfx)** and select its directory manually. **Select Vortex prefix (pfx)** opens a system dialog for manual directory selection and does not use the automatic list of found prefixes.
 
+### Heroic Epic / GOG games are not detected in Vortex
+
+If a Heroic Epic or GOG game is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+
 ### NXM links do not open in Vortex
 
 If **Verify** reports the NXM handler as not `ok`, run **Install / Update** from OVLS Manager or `bash install.sh install --prefix <your-prefix>` to re-register it. Re-registration fixes handler registration only.

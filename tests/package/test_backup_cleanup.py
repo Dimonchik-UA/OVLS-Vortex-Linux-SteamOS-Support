@@ -270,7 +270,7 @@ class BackupCleanupTest(unittest.TestCase):
         support = pkg_root / "src" / "linux-support"
         support.mkdir(parents=True)
         (support / "ovls.py").write_text("print('test')\n")
-        (support / "core.py").write_text('VERSION = "0.7.5"\n')
+        (support / "core.py").write_text('VERSION = "0.8.0"\n')
 
         prefix = self.root / "compatdata"
         pfx = prefix / "pfx"
@@ -343,7 +343,7 @@ class BackupCleanupTest(unittest.TestCase):
         support = pkg_root / "src" / "linux-support"
         support.mkdir(parents=True)
         (support / "ovls.py").write_text("print('test')\n")
-        (support / "core.py").write_text('VERSION = "0.7.5"\n')
+        (support / "core.py").write_text('VERSION = "0.8.0"\n')
 
         prefix = self.root / "compatdata"
         pfx = prefix / "pfx"
@@ -382,6 +382,41 @@ class BackupCleanupTest(unittest.TestCase):
         backups_after_failure = self._snapshot_names(backups_root)
         # Original backup + the backup created for the failed attempt (for rollback)
         self.assertEqual(len(backups_after_failure), 2)
+
+    def test_remove_backups_removes_heroic_snapshots_and_baselines(self):
+        backups_root = package.backups_root()
+        backups_root.mkdir(parents=True)
+        package_snapshot = self._create_snapshot(backups_root, "2026-12-05_120000_000000")
+        heroic_snapshot = backups_root / "20261202043129" / "heroic"
+        heroic_snapshot.mkdir(parents=True)
+        (heroic_snapshot / "library.json.bak").write_text("{}", encoding="utf-8")
+        # A 14-digit directory without the Heroic layout is not OVLS-owned.
+        foreign_stamp = backups_root / "20261202043130"
+        foreign_stamp.mkdir()
+        (foreign_stamp / "user-data.txt").write_text("keep", encoding="utf-8")
+        baselines = []
+        for name in (
+            package.steam_shortcuts.BASELINE_NAME,
+            package.steam_shortcuts.PENDING_NAME,
+            package.heroic_shortcuts.BASELINE_NAME,
+        ):
+            path = backups_root / name
+            path.write_text("{}", encoding="utf-8")
+            baselines.append(path)
+        unknown = backups_root / "notes.txt"
+        unknown.write_text("keep", encoding="utf-8")
+
+        result = package.remove_backups()
+
+        self.assertFalse(package_snapshot.exists())
+        self.assertFalse((backups_root / "20261202043129").exists())
+        for path in baselines:
+            self.assertFalse(path.exists(), str(path))
+        self.assertTrue(foreign_stamp.is_dir())
+        self.assertTrue((foreign_stamp / "user-data.txt").is_file())
+        self.assertTrue(unknown.is_file())
+        self.assertTrue(backups_root.is_dir())
+        self.assertEqual(len(result["removed"]), 5)
 
 
 if __name__ == "__main__":

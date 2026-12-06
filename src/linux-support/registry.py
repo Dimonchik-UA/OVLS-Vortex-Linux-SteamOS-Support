@@ -478,3 +478,332 @@ def ensure_uninstall_key(prefix_path, dry_run=False, backup_dir=None):
         value=written,
     )
     return result
+
+
+def find_sections_with_value(prefix_path, section_prefix, value_name, value):
+    """Return section keys under ``section_prefix`` holding ``value_name=value``.
+
+    Read-only helper used to detect an existing user-owned entry before OVLS
+    creates its own managed duplicate (for example a GOG ``Games\\<id>`` entry
+    with the same ``gameID``). The section prefix is compared case-insensitively;
+    the decoded string value is compared exactly.
+    """
+    prefix = Path(prefix_path).expanduser().resolve()
+    system_reg = prefix / "pfx" / "system.reg"
+    if not system_reg.is_file():
+        return []
+    lines = _read_registry(system_reg).splitlines(keepends=True)
+    wanted = section_prefix.rstrip("\\").casefold() + "\\"
+    matches = []
+    index = 0
+    while index < len(lines):
+        header = _SECTION_RE.match(lines[index].rstrip("\r\n"))
+        if header is None:
+            index += 1
+            continue
+        key = header.group(1).replace("\\\\", "\\")
+        end = index + 1
+        while end < len(lines) and not _SECTION_RE.match(lines[end].rstrip("\r\n")):
+            end += 1
+        if key.casefold().startswith(wanted):
+            value_index = _find_value_line(lines, (index, end), value_name)
+            if value_index is not None and _parse_value_line(lines[value_index]) == value:
+                matches.append(key)
+        index = end
+    return matches
+
+
+def read_section_values(prefix_path, section_key):
+    """Return ``{value_name: value}`` for an existing registry section.
+
+    Read-only. Names are returned as stored in the registry (Wine treats
+    value names case-insensitively, so callers comparing names should
+    lower-case them). Returns ``None`` when the registry or the section is
+    missing.
+    """
+    prefix = Path(prefix_path).expanduser().resolve()
+    system_reg = prefix / "pfx" / "system.reg"
+    if not system_reg.is_file():
+        return None
+    lines = _read_registry(system_reg).splitlines(keepends=True)
+    section = _find_section(lines, section_key)
+    if section is None:
+        return None
+    values = {}
+    start, end = section
+    for index in range(start + 1, end):
+        line = lines[index]
+        if not line.lstrip().startswith('"'):
+            continue
+        name, separator, _raw = line.partition("=")
+        if not separator:
+            continue
+        values[name.strip().strip('"')] = _parse_value_line(line)
+    return values
+
+
+def remove_section(prefix_path, section_key, backup_dir=None, dry_run=False, require_values=None):
+    """Remove one registry section only when it is provably OVLS-owned.
+
+    ``require_values`` maps value names to the exact values that must be
+    present before anything is removed; any mismatch leaves the registry
+    untouched with status ``not_owned``. A real removal is backed up, written
+    atomically and verified; the backup is restored on failure.
+
+    Returns a status dict with ``status``, ``action``, ``section``, ``removed``,
+    ``written`` and ``backup``.
+    """
+    prefix = Path(prefix_path).expanduser().resolve()
+    system_reg = prefix / "pfx" / "system.reg"
+    result = {
+        "status": "ok",
+        "action": "ok",
+        "registry": str(system_reg),
+        "section": section_key,
+        "removed": False,
+        "written": False,
+        "backup": None,
+    }
+    if not system_reg.is_file():
+        result["status"] = "no_registry"
+        result["action"] = "no_registry"
+        return result
+    lines = _read_registry(system_reg).splitlines(keepends=True)
+    section = _find_section(lines, section_key)
+    if section is None:
+        result["status"] = "absent"
+        result["action"] = "absent"
+        return result
+    for name, value in (require_values or {}).items():
+        index = _find_value_line(lines, section, name)
+        if index is None or _parse_value_line(lines[index]) != value:
+            result["status"] = "not_owned"
+            result["action"] = "not_owned"
+            return result
+    start, end = section
+    new_text = "".join(lines[:start] + lines[end:])
+    if dry_run:
+        result["status"] = "would_remove"
+        result["action"] = "would_remove"
+        return result
+    backup = _backup(system_reg, backup_dir)
+    result["backup"] = backup
+    try:
+        _write_atomic(system_reg, new_text.encode("utf-8", "surrogateescape"))
+        check_lines = _read_registry(system_reg).splitlines(keepends=True)
+        if _find_section(check_lines, section_key) is not None:
+            raise RegistryError(f"Registry verification failed for removal of [{section_key}]")
+    except (OSError, RegistryError) as exc:
+        try:
+            _restore(system_reg, backup)
+        except OSError:
+            pass
+        raise RegistryError(
+            f"Failed to remove registry section [{section_key}]: {exc}"
+        ) from exc
+    result["status"] = "ok"
+    result["action"] = "removed"
+    result["removed"] = True
+    result["written"] = True
+    return result
+
+
+def remove_value(prefix_path, section_key, name, expected_value, backup_dir=None, dry_run=False):
+    """Remove one value only while it still holds the OVLS-managed value.
+
+    A value with any other content is foreign and is never removed
+    (status ``not_owned``). Missing registry/section/value are reported as
+    ``no_registry``/``absent``. The write is backed up, verified and restored
+    on failure.
+    """
+    prefix = Path(prefix_path).expanduser().resolve()
+    system_reg = prefix / "pfx" / "system.reg"
+    result = {
+        "status": "ok",
+        "action": "ok",
+        "registry": str(system_reg),
+        "section": section_key,
+        "name": name,
+        "removed": False,
+        "written": False,
+        "backup": None,
+    }
+    if not system_reg.is_file():
+        result["status"] = "no_registry"
+        result["action"] = "no_registry"
+        return result
+    lines = _read_registry(system_reg).splitlines(keepends=True)
+    section = _find_section(lines, section_key)
+    if section is None:
+        result["status"] = "absent"
+        result["action"] = "absent"
+        return result
+    index = _find_value_line(lines, section, name)
+    if index is None:
+        result["status"] = "absent"
+        result["action"] = "absent"
+        return result
+    if _parse_value_line(lines[index]) != expected_value:
+        result["status"] = "not_owned"
+        result["action"] = "not_owned"
+        return result
+    new_text = "".join(lines[:index] + lines[index + 1:])
+    if dry_run:
+        result["status"] = "would_remove"
+        result["action"] = "would_remove"
+        return result
+    backup = _backup(system_reg, backup_dir)
+    result["backup"] = backup
+    try:
+        _write_atomic(system_reg, new_text.encode("utf-8", "surrogateescape"))
+        check_lines = _read_registry(system_reg).splitlines(keepends=True)
+        check_section = _find_section(check_lines, section_key)
+        if check_section is not None and _find_value_line(check_lines, check_section, name) is not None:
+            raise RegistryError(f"Registry verification failed for removal of [{section_key}] {name}")
+    except (OSError, RegistryError) as exc:
+        try:
+            _restore(system_reg, backup)
+        except OSError:
+            pass
+        raise RegistryError(
+            f"Failed to remove registry value [{section_key}] {name}: {exc}"
+        ) from exc
+    result["status"] = "ok"
+    result["action"] = "removed"
+    result["removed"] = True
+    result["written"] = True
+    return result
+
+
+def ensure_reg_values(prefix_path, section_key, values, backup_dir=None, dry_run=False, managed_values=None):
+    """Ensure a registry section exists and contains the given REG_SZ values.
+
+    Generic OVLS managed-discovery writer backing (Epic ``AppDataPath``,
+    GOG ``GalaxyClient\\paths`` client and managed ``GOG.com\\Games`` entries).
+    Surgical like :func:`ensure_uninstall_key`: only the target section and its
+    values are created or corrected, the rest of ``system.reg`` is untouched.
+    Every write is backed up and verified; dry runs never write; a missing
+    registry is reported via ``status`` instead of raising.
+
+    ``managed_values`` maps managed value names to the OVLS-managed value that
+    is allowed to live there (for example ``{"AppDataPath": "Z:\\...\\ovls\\epic"}``).
+    A key present in ``managed_values`` that already holds a *different* value is
+    treated as foreign (user/third-party owned) and skipped with status
+    ``skipped_foreign`` instead of being overwritten.
+
+    Returns a status dict with keys ``status``, ``action``, ``registry``,
+    ``section``, ``values``, ``written`` and ``backup`` (the backup path of
+    the last write, or ``None`` when nothing was written).
+    """
+    prefix = Path(prefix_path).expanduser().resolve()
+    system_reg = prefix / "pfx" / "system.reg"
+    result = {
+        "status": "ok",
+        "action": "ok",
+        "registry": str(system_reg),
+        "section": section_key,
+        "values": dict(values),
+        "written": False,
+        "backup": None,
+    }
+    if not system_reg.is_file():
+        result["status"] = "no_registry"
+        return result
+
+    text = _read_registry(system_reg)
+    lines = text.splitlines(keepends=True)
+    newline = _newline(text)
+
+    def value_line(name, value):
+        return f'"{name}"={_encode_reg_string(value)}{newline}'
+
+    section = _find_section(lines, section_key)
+    if section is None:
+        new_lines = list(lines)
+        if new_lines and not new_lines[-1].endswith(("\n", "\r")):
+            new_lines[-1] = new_lines[-1] + newline
+        stamp = int(time.time())
+        header = f"{_key_header(section_key)} {stamp}{newline}"
+        timestamp = f"#time={format(int((time.time() + _FILETIME_EPOCH_OFFSET) * 10_000_000), 'x')}{newline}"
+        new_lines.append(header)
+        new_lines.append(timestamp)
+        for name in sorted(values):
+            new_lines.append(value_line(name, values[name]))
+        new_text = "".join(new_lines)
+        if dry_run:
+            result["status"] = "would_create"
+            result["action"] = "would_create"
+            return result
+        backup = _backup(system_reg, backup_dir)
+        result["backup"] = backup
+        _write_atomic(system_reg, new_text.encode("utf-8", "surrogateescape"))
+        result["written"] = True
+        result["status"] = "ok"
+        result["action"] = "created"
+        return result
+
+    start, end = section
+    new_lines = list(lines)
+    changed = False
+    skipped = []
+    managed_values = dict(managed_values or {})
+    for name, value in sorted(values.items()):
+        line = value_line(name, value)
+        # Boundaries shift after every insert; a stale range would hide values
+        # that moved past ``end`` and insert duplicates of them.
+        section = _find_section(new_lines, section_key)
+        index = _find_value_line(new_lines, section, name)
+        if index is None:
+            insert_at = section[0] + 1
+            if insert_at < len(new_lines) and new_lines[insert_at].startswith("#time="):
+                insert_at += 1
+            new_lines.insert(insert_at, line)
+            changed = True
+            continue
+        current = _parse_value_line(new_lines[index])
+        if name in managed_values and current != managed_values[name]:
+            # The value already exists but points somewhere else (or is not a
+            # plain string): a foreign (user-level or third-party) entry.
+            # Never overwrite it.
+            skipped.append(name)
+            continue
+        if new_lines[index].rstrip("\r\n") != line.rstrip("\r\n"):
+            new_lines[index] = line
+            changed = True
+    new_text = "".join(new_lines)
+    if skipped:
+        result["status"] = "skipped_foreign"
+        result["action"] = "skipped_foreign"
+        return result
+    if not changed:
+        return result
+    if dry_run:
+        result["status"] = "would_update"
+        result["action"] = "would_update"
+        return result
+    backup = _backup(system_reg, backup_dir)
+    result["backup"] = backup
+    try:
+        _write_atomic(system_reg, new_text.encode("utf-8", "surrogateescape"))
+        current = _read_registry(system_reg)
+        check_lines = current.splitlines(keepends=True)
+        check_section = _find_section(check_lines, section_key)
+        ok = check_section is not None
+        if ok:
+            for name, value in values.items():
+                idx = _find_value_line(check_lines, check_section, name)
+                ok = ok and idx is not None and _parse_value_line(check_lines[idx]) == value
+        if not ok:
+            raise RegistryError(f"Registry verification failed for [{section_key}]")
+    except (OSError, RegistryError) as exc:
+        try:
+            _restore(system_reg, backup)
+        except OSError:
+            pass
+        raise RegistryError(
+            f"Failed to update registry section [{section_key}]: {exc}"
+        ) from exc
+    result["written"] = True
+    result["status"] = "ok"
+    result["action"] = "updated"
+    return result

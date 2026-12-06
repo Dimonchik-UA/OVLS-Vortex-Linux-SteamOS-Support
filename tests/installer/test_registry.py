@@ -253,14 +253,27 @@ class RegistryInstallerTest(PrefixCase):
 
     def test_uninstall_keeps_registration(self):
         prefix, _app, system_reg = self.make_prefix()
-        installer.install(str(prefix), str(SOURCE))
-        before = system_reg.read_bytes()
-
-        result = installer.uninstall(str(prefix))
+        with mock.patch.object(
+            installer.heroic_discovery.heroic, "find_all_heroic_configs", return_value=[]
+        ), mock.patch.object(
+            installer.heroic_discovery,
+            "managed_data_dir",
+            return_value=self.root / "data" / "ovls",
+        ):
+            installer.install(str(prefix), str(SOURCE))
+            before = system_reg.read_text(encoding="utf-8").splitlines()
+            result = installer.uninstall(str(prefix))
 
         self.assertEqual(result["vortex_registry"]["status"], "kept")
-        self.assertEqual(system_reg.read_bytes(), before)
         self.assertEqual(registry.read_state(prefix)["status"], "ok")
+        after = system_reg.read_text(encoding="utf-8").splitlines()
+        # The Vortex uninstall registration is kept byte for byte...
+        registration = [line for line in before if GUID in line or "UninstallString" in line]
+        self.assertTrue(registration)
+        for line in registration:
+            self.assertIn(line, after)
+        # ...while the OVLS-managed discovery values are removed.
+        self.assertNotIn('"client"', "\n".join(after))
 
     def test_verify_reports_attention_after_key_removed(self):
         prefix, _app, system_reg = self.make_prefix()
@@ -340,6 +353,273 @@ class RegistryBackupLifecycleTest(PrefixCase):
         self.assertEqual(Path(result["backup"]), snapshot / "system.reg.ovls-backup")
         self.assertEqual(sorted(p.name for p in snapshot.iterdir()), ["system.reg.ovls-backup"])
         self.assertEqual(list(system_reg.parent.glob("system.reg.ovls-backup*")), [])
+
+
+class RegistryValuesTest(PrefixCase):
+    def test_ensure_reg_values_creates_missing_section_with_values(self):
+        prefix, _app, system_reg = self.make_prefix()
+        before = system_reg.read_bytes()
+
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Wow6432Node\\GOG.com\\Games\\ovls-12345",
+            {"gameID": "12345", "path": "Z:\\Games\\Heroic\\GOG Game", "startMenu": "GOG Test"},
+        )
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["action"], "created")
+        self.assertTrue(result["written"])
+        self.assertIsNotNone(result["backup"])
+        text = system_reg.read_text(encoding="utf-8")
+        self.assertIn("[Software", text)
+        self.assertIn("ovls-12345", text)
+        self.assertIn('"gameID"="12345"', text)
+        self.assertIn('"startMenu"="GOG Test"', text)
+        self.assertNotEqual(system_reg.read_bytes(), before)
+
+    def test_ensure_reg_values_updates_existing_value(self):
+        text = SYSTEM_REG_TEMPLATE + (
+            "\n"
+            + "[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\ovls-12345] 1791559462\n"
+            + '"gameID"="9999"\n'
+        )
+        prefix, _app, system_reg = self.make_prefix(registry_text=text)
+        before = system_reg.read_text(encoding="utf-8").splitlines()
+
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Wow6432Node\\GOG.com\\Games\\ovls-12345",
+            {"gameID": "12345", "path": "Z:\\Games\\Heroic\\GOG Game", "startMenu": "GOG Test"},
+        )
+
+        self.assertEqual(result["action"], "updated")
+        after = system_reg.read_text(encoding="utf-8").splitlines()
+        self.assertIn('"gameID"="12345"', after)
+        self.assertIn('"startMenu"="GOG Test"', after)
+
+    def test_ensure_reg_values_dry_run_writes_nothing(self):
+        prefix, _app, system_reg = self.make_prefix()
+        before = system_reg.read_bytes()
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Wow6432Node\\GOG.com\\Games\\ovls-12345",
+            {"gameID": "12345"},
+            dry_run=True,
+        )
+        self.assertEqual(result["status"], "would_create")
+        self.assertEqual(system_reg.read_bytes(), before)
+
+    def test_ensure_reg_values_restores_backup_on_verification_failure(self):
+        text = SYSTEM_REG_TEMPLATE + (
+            "\n"
+            + "[Software\\\\Test\\\\Verification] 1791559462\n"
+            + '"existing"="x"\n'
+        )
+        prefix, _app, system_reg = self.make_prefix(registry_text=text)
+        before = system_reg.read_bytes()
+        original_write = registry._write_atomic
+        calls = {"count": 0}
+
+        def corrupt_first_write(path, data):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                # Write a value that does not match what was requested, so the
+                # post-write verification fails.
+                original_write(path, data.replace(b'"value"', b'"corrupted"'))
+            else:
+                original_write(path, data)
+
+        with mock.patch.object(registry, "_write_atomic", side_effect=corrupt_first_write):
+            with self.assertRaises(registry.RegistryError) as caught:
+                registry.ensure_reg_values(
+                    prefix, "Software\\Test\\Verification", {"name": "value"}
+                )
+
+        self.assertIn("verification failed", str(caught.exception))
+        self.assertEqual(system_reg.read_bytes(), before)
+
+    def test_ensure_reg_values_missing_registry(self):
+        prefix, _app, _system_reg = self.make_prefix(registry_file=False)
+        result = registry.ensure_reg_values(prefix, "Software\\X", {"a": "b"})
+        self.assertEqual(result["status"], "no_registry")
+
+    def test_ensure_reg_values_skips_foreign_epic_appdata_path(self):
+        text = SYSTEM_REG_TEMPLATE + (
+            "\n"
+            + "[Software\\\\Epic Games\\\\EpicGamesLauncher] 1791559462\n"
+            + '#time=1dd580242a7a816\n'
+            + '"AppDataPath"="C:\\\\ProgramData\\\\Epic\\\\EpicGamesLauncher\\\\Data"\n'
+        )
+        prefix, _app, system_reg = self.make_prefix(registry_text=text)
+        managed = r"Z:\home\deck\.local\share\ovls\epic"
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Epic Games\\EpicGamesLauncher",
+            {"AppDataPath": managed},
+            managed_values={"AppDataPath": managed},
+        )
+        self.assertEqual(result["status"], "skipped_foreign")
+        self.assertEqual(result["action"], "skipped_foreign")
+        self.assertFalse(result["written"])
+        after = system_reg.read_text(encoding="utf-8")
+        self.assertIn(
+            '"AppDataPath"=' + registry._encode_reg_string(r"C:\ProgramData\Epic\EpicGamesLauncher\Data"),
+            after,
+        )
+
+    def test_ensure_reg_values_creates_missing_epic_appdata_path(self):
+        prefix, _app, system_reg = self.make_prefix(registry_text=SYSTEM_REG_TEMPLATE)
+        managed = r"Z:\home\deck\.local\share\ovls\epic"
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Epic Games\\EpicGamesLauncher",
+            {"AppDataPath": managed},
+            managed_values={"AppDataPath": managed},
+        )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["action"], "created")
+        self.assertTrue(result["written"])
+        text = system_reg.read_text(encoding="utf-8")
+        self.assertIn("[Software", text)
+        self.assertIn("EpicGamesLauncher", text)
+        self.assertIn('"AppDataPath"=' + registry._encode_reg_string(managed), text)
+
+    def test_ensure_reg_values_managed_epic_value_is_idempotent(self):
+        prefix, _app, system_reg = self.make_prefix(registry_text=SYSTEM_REG_TEMPLATE)
+        managed = r"Z:\home\deck\.local\share\ovls\epic"
+        first = registry.ensure_reg_values(
+            prefix,
+            "Software\\Epic Games\\EpicGamesLauncher",
+            {"AppDataPath": managed},
+            managed_values={"AppDataPath": managed},
+        )
+        self.assertEqual(first["status"], "ok")
+        self.assertEqual(first["action"], "created")
+        before = system_reg.read_bytes()
+        second = registry.ensure_reg_values(
+            prefix,
+            "Software\\Epic Games\\EpicGamesLauncher",
+            {"AppDataPath": managed},
+            managed_values={"AppDataPath": managed},
+        )
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(second["action"], "ok")
+        self.assertFalse(second["written"])
+        self.assertEqual(system_reg.read_bytes(), before)
+
+    def test_ensure_reg_values_skips_foreign_gog_client(self):
+        text = SYSTEM_REG_TEMPLATE + (
+            "\n"
+            + "[Software\\\\Wow6432Node\\\\GOG.com\\\\GalaxyClient\\\\paths] 1791559462\n"
+            + '#time=1dd580242a7a816\n'
+            + '"client"="C:\\\\Program Files (x86)\\\\GOG Galaxy"\n'
+        )
+        prefix, _app, system_reg = self.make_prefix(registry_text=text)
+        managed = r"Z:\home\deck\.local\share\ovls\gog"
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Wow6432Node\\GOG.com\\GalaxyClient\\paths",
+            {"client": managed},
+            managed_values={"client": managed},
+        )
+        self.assertEqual(result["status"], "skipped_foreign")
+        self.assertFalse(result["written"])
+        after = system_reg.read_text(encoding="utf-8")
+        self.assertIn(
+            '"client"=' + registry._encode_reg_string(r"C:\Program Files (x86)\GOG Galaxy"),
+            after,
+        )
+
+    def test_ensure_reg_values_skips_foreign_non_string_value(self):
+        """m1: a foreign value that is not a plain string (dword etc.) must not
+        be overwritten; ensure_reg_values must skip it instead."""
+        text = SYSTEM_REG_TEMPLATE + (
+            "\n"
+            + "[Software\\\\Epic Games\\\\EpicGamesLauncher] 1791559462\n"
+            + '#time=1dd580242a7a816\n'
+            + '"AppDataPath"=dword:00000001\n'
+        )
+        prefix, _app, system_reg = self.make_prefix(registry_text=text)
+        managed = r"Z:\home\deck\.local\share\ovls\epic"
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Epic Games\\EpicGamesLauncher",
+            {"AppDataPath": managed},
+            managed_values={"AppDataPath": managed},
+        )
+        self.assertEqual(result["status"], "skipped_foreign")
+        self.assertFalse(result["written"])
+        after = system_reg.read_text(encoding="utf-8")
+        self.assertIn('"AppDataPath"=dword:00000001', after)
+
+    def test_ensure_reg_values_no_duplicates_on_partial_section(self):
+        """M1: migrating a partially filled section must not create duplicate
+        value names; boundaries are re-read after every insert so later values
+        still find their existing lines."""
+        text = SYSTEM_REG_TEMPLATE + (
+            "\n"
+            + '[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\ovls-111] 1791559462\n'
+            + '"gameID"="111"\n'
+            + '"path"="Z:\\\\Old\\\\Path"\n'
+        )
+        prefix, _app, system_reg = self.make_prefix(registry_text=text)
+
+        # First sync adds the missing managed values (migration scenario).
+        first = registry.ensure_reg_values(
+            prefix,
+            "Software\\Wow6432Node\\GOG.com\\Games\\ovls-111",
+            {"gameID": "111", "path": "Z:\\New\\Path", "ovlsManaged": "1", "startMenu": "New Title"},
+        )
+        self.assertEqual(first["status"], "ok")
+        self.assertEqual(first["action"], "updated")
+        after = system_reg.read_text(encoding="utf-8")
+        lines = after.splitlines()
+        new_path = registry._encode_reg_string("Z:\\New\\Path")
+        old_path = registry._encode_reg_string("Z:\\Old\\Path")
+        self.assertEqual(lines.count('"gameID"="111"'), 1)
+        self.assertEqual(lines.count(f'"path"={new_path}'), 1)
+        self.assertEqual(lines.count(f'"path"={old_path}'), 0)
+        self.assertIn('"ovlsManaged"="1"', after)
+        self.assertIn('"startMenu"="New Title"', after)
+
+        # Second sync over an already complete section changes nothing.
+        before = system_reg.read_bytes()
+        second = registry.ensure_reg_values(
+            prefix,
+            "Software\\Wow6432Node\\GOG.com\\Games\\ovls-111",
+            {"gameID": "111", "path": "Z:\\New\\Path", "ovlsManaged": "1", "startMenu": "New Title"},
+        )
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(second["action"], "ok")
+        self.assertFalse(second["written"])
+        self.assertEqual(system_reg.read_bytes(), before)
+
+        # read_section_values sees exactly one path.
+        values = registry.read_section_values(
+            prefix, "Software\\Wow6432Node\\GOG.com\\Games\\ovls-111"
+        )
+        self.assertEqual(values["path"], "Z:\\New\\Path")
+        self.assertEqual(values["ovlsManaged"], "1")
+
+    def test_ensure_reg_values_multiple_new_values_no_duplicates(self):
+        """M1: inserting several missing values into one section adds each once."""
+        text = SYSTEM_REG_TEMPLATE + (
+            "\n"
+            + '[Software\\\\Wow6432Node\\\\GOG.com\\\\Games\\\\ovls-222] 1791559462\n'
+        )
+        prefix, _app, system_reg = self.make_prefix(registry_text=text)
+        result = registry.ensure_reg_values(
+            prefix,
+            "Software\\Wow6432Node\\GOG.com\\Games\\ovls-222",
+            {"gameID": "222", "path": "Z:\\Games\\X", "ovlsManaged": "1"},
+        )
+        self.assertEqual(result["status"], "ok")
+        after = system_reg.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(after.count('"gameID"="222"'), 1)
+        self.assertEqual(
+            after.count(f'"path"={registry._encode_reg_string("Z:\\Games\\X")}'), 1
+        )
+        self.assertEqual(after.count('"ovlsManaged"="1"'), 1)
 
 
 if __name__ == "__main__":

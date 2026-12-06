@@ -126,7 +126,7 @@ To update OVLS to a new version:
 2. Copy it to any location.
 3. Run `bash install.sh` and choose **Install / Update**.
 
-The update refreshes the OVLS copy and its components. Inside the Vortex prefix it only touches OVLS-owned Extension files, repairs the Vortex uninstall key when missing or broken, adds `libraryfolders.vdf` if missing, and removes leftover `OVLS_IPC_V2` data created by older OVLS versions as legacy cleanup — not as an active IPC channel. Games, mods, and Vortex settings are not changed.
+The update refreshes the OVLS copy and its components. Inside the Vortex prefix it only touches OVLS-owned Extension files and may create or update only OVLS-owned service data used for Heroic Epic/GOG discovery when applicable; it repairs the Vortex uninstall key when missing or broken, adds `libraryfolders.vdf` if missing, and removes leftover `OVLS_IPC_V2` data created by older OVLS versions as legacy cleanup — not as an active IPC channel. Games, mods, and Vortex settings are not changed.
 
 Alternatively, use the OVLS Manager from the application menu (Install / Update). It may check GitHub Releases for updates:
 - If you decline the GitHub update, Manager can continue with a normal update from the already installed copy.
@@ -143,7 +143,7 @@ bash install.sh uninstall
 
 Or use the OVLS Manager from the application menu (Uninstall).
 
-Uninstall removes only OVLS-owned files: the installed copy, shortcuts, the NXM handler, and the installed OVLS Extension from the Vortex plugin directory in the selected prefix (only Extension files owned by OVLS), and leftover data of the former JSON IPC channel (`OVLS_IPC_V2` in the Vortex folder) created by older OVLS versions; other files in that folder are kept. It does **not** remove:
+Uninstall removes only OVLS-owned files: the installed copy, shortcuts, the NXM handler, and the installed OVLS Extension from the Vortex plugin directory in the selected prefix (only Extension files owned by OVLS), the OVLS-managed Epic/GOG discovery records it created (GOG registry entries verified by the OVLS ownership marker, Epic manifests inside the OVLS managed directory, and the managed shared registry values only when they still hold the managed path), and leftover data of the former JSON IPC channel (`OVLS_IPC_V2` in the Vortex folder) created by older OVLS versions; other files in that folder are kept. It does **not** remove:
 
 - Vortex and its prefix
 - Games, user mods, and staging folders
@@ -188,6 +188,8 @@ These files live inside `$XDG_DATA_HOME/ovls`, but are created by separate mecha
 - `$XDG_DATA_HOME/ovls/nxm-previous-default` — saved previous `nxm://` handler for each `mimeapps.list`; restoration on uninstall is possible only when the conditions described in the NXM section (`nxm.md`) are met.
 - `$XDG_DATA_HOME/ovls/backups/steam-baseline.json` — original shortcut fields and artwork state, created once before the first Steam integration.
 - `$XDG_DATA_HOME/ovls/backups/steam-pending.json` — reason and element list when a restore could not be completed.
+
+OVLS-owned service data for Heroic Epic/GOG discovery may also be stored in the selected Proton prefix and under the OVLS data directory; it is removed on uninstall.
 
 ### Integration files outside the OVLS data directory
 

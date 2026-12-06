@@ -88,6 +88,28 @@ def find_heroic_config(config_dir=None):
     return configs[0] if configs else None
 
 
+def store_read_errors(config_dir=None):
+    """Return ``[(path, error)]`` for Heroic store files that cannot be read.
+
+    A caller that is about to delete OVLS-managed discovery records must not
+    treat an unreadable store file as "no games installed": the error list is
+    non-empty when a file exists but is not valid JSON (or is unreadable).
+    """
+    errors = []
+    candidates = []
+    for config_path in find_all_heroic_configs(config_dir):
+        candidates.append(config_path / "gog_store" / "installed.json")
+        candidates.append(config_path / "legendaryConfig" / "legendary" / "installed.json")
+    candidates.append(Path("~/.config/legendary/installed.json").expanduser())
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        _data, error = _safe_read_json(candidate)
+        if error:
+            errors.append((str(candidate), error))
+    return errors
+
+
 def _heroic_type(config_dir):
     config_dir = str(config_dir).lower()
     if ("com.heroicgameslauncher.hgl" in config_dir
@@ -261,11 +283,13 @@ def _parse_legendary_installed(path):
             title = None
         else:
             title = title.strip()
+        executable = entry.get("executable")
         result.append({
             "id": game_id,
             "title": title,
             "runner": "legendary",
             "install_path": install_path.strip() if isinstance(install_path, str) and install_path.strip() else None,
+            "executable": executable.strip() if isinstance(executable, str) and executable.strip() else None,
         })
     return result
 
@@ -454,6 +478,38 @@ def _title_from_legendary_library(config_dir, app_name):
         if title:
             return title
     return None
+
+
+def epic_catalog_info(config_dir, app_id):
+    """Return ``(namespace, catalog_item_id)`` for a Legendary Epic app.
+
+    Source of truth: Heroic ``legendaryConfig/legendary/metadata/<app>.json``
+    with the Epic asset identifiers under ``asset_infos.Windows``.
+    Returns ``(None, None)`` when the metadata is missing or incomplete; the
+    caller must not invent Epic catalog identifiers in that case.
+    """
+    if not app_id:
+        return None, None
+    root = Path(config_dir).expanduser() if config_dir else None
+    candidates = []
+    if root is not None:
+        candidates.append(root / "legendaryConfig" / "legendary" / "metadata" / f"{app_id}.json")
+    for candidate in candidates:
+        data, _error = _safe_read_json(candidate)
+        if not isinstance(data, dict):
+            continue
+        asset_infos = data.get("asset_infos")
+        windows = asset_infos.get("Windows") if isinstance(asset_infos, dict) else None
+        if not isinstance(windows, dict):
+            continue
+        namespace = windows.get("namespace")
+        catalog_item_id = windows.get("catalog_item_id")
+        if (
+            isinstance(namespace, str) and namespace.strip()
+            and isinstance(catalog_item_id, str) and catalog_item_id.strip()
+        ):
+            return namespace.strip(), catalog_item_id.strip()
+    return None, None
 
 
 def _process_heroic_config(root, cfg):
