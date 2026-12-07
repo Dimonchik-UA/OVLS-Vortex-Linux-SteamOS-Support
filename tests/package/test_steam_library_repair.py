@@ -23,7 +23,9 @@ def _make_prefix(root: Path) -> Path:
     dd.mkdir()
     (dd / "c:").symlink_to("../drive_c")
     (dd / "z:").symlink_to("/")
-    (dd / "x:").symlink_to("/home/deck")
+    # A more specific drive than z:, pointing at the test root so the fixture
+    # does not depend on the developer's home directory.
+    (dd / "x:").symlink_to(str(root))
     return prefix
 
 
@@ -34,8 +36,12 @@ class SteamLibraryRepairTest(unittest.TestCase):
         self.prefix = _make_prefix(self.root)
         self.steam_root = self.root / "Steam"
         (self.steam_root / "steamapps").mkdir(parents=True)
+        # The registered library must exist: read_library_folders() drops
+        # missing paths, which made these tests depend on the developer's host.
+        self.library = self.root / "SteamLibrary"
+        (self.library / "steamapps").mkdir(parents=True)
         (self.steam_root / "steamapps" / "libraryfolders.vdf").write_text(
-            '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"/home/deck/.local/share/Steam"\n\t}\n}\n',
+            '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' % self.library,
             encoding="utf-8",
         )
         self.patch = mock.patch.object(steam, "find_steam_root", return_value=str(self.steam_root))
@@ -59,17 +65,20 @@ class SteamLibraryRepairTest(unittest.TestCase):
         text = self._vdf().read_text(encoding="utf-8")
         self.assertNotIn('"S:', text)
         expected = installer.filesystem.wine_path_from_host(
-            Path("/home/deck/.local/share/Steam"), Path("/")
+            Path(self.library), Path("/")
         )
         self.assertIn(f'"path"\t\t"{expected}"', text)
 
     def test_generates_z_drive_even_when_more_specific_drive_exists(self):
-        # x: -> /home/deck is more specific than z:, but only z: is permanent.
+        # x: -> test root is more specific than z:, but only z: is permanent.
         state = installer.ensure_steam_library(self.prefix)
 
         self.assertEqual(state["action"], "created")
         text = self._vdf().read_text(encoding="utf-8")
-        self.assertIn('"Z:\\home\\deck\\.local\\share\\Steam"', text)
+        expected = installer.filesystem.wine_path_from_host(
+            Path(self.library), Path("/")
+        )
+        self.assertIn(f'"path"\t\t"{expected}"', text)
 
     def test_keeps_resolvable_existing_file(self):
         self._vdf().parent.mkdir(parents=True, exist_ok=True)
