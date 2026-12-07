@@ -377,6 +377,18 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse((apps / desktop.HANDLER_ID).exists())
         self.assertTrue(self.vdf.is_file(), "Steam config must survive uninstall")
 
+    def test_verify_ok_without_steam_inside_prefix(self):
+        # Heroic/Lutris prefixes usually have no Steam installed; the missing
+        # libraryfolders.vdf must not make Verify report attention_required.
+        shutil.rmtree(self.steam)
+        installer.install(str(self.prefix), str(SOURCE))
+
+        verified = installer.verify(str(self.prefix), str(SOURCE))
+
+        self.assertFalse(verified["steam_library"]["steam_installed"])
+        self.assertFalse(verified["steam_library"]["config_present"])
+        self.assertEqual(verified["status"], "ok")
+
     def test_desktop_handler_is_disabled_by_default(self):
         result = installer.install(str(self.prefix), str(SOURCE))
         self.assertEqual(result["nxm_handler"]["status"], "disabled")

@@ -19,9 +19,10 @@ This checks:
 - **Extension**: the Vortex Extension is installed in your prefix
 - **Vortex uninstall key**: the Vortex uninstall key in the prefix is present and correct
 - **NXM handler**: the `nxm://` protocol handler is registered correctly
-- **Steam non-Steam shortcut**: for Steam prefixes, whether the existing Vortex shortcut was integrated; `skipped` means no matching shortcut was found, `attention_required` means the file could not be integrated or a previous restore is still pending. A running Steam is handled before Install / Update: waiting too long cancels the whole operation.
-- **Steam Library artwork**: for Steam prefixes, whether the four appid-prefixed PNGs are present in that Steam user's `config/grid/`; reported as `skipped` when no matching shortcut exists or `attention_required` when a write fails or a restore is pending
-- **Heroic sideload shortcut**: for Heroic prefixes, whether the existing Heroic Vortex sideload entry is integrated; reported as not applicable for Steam prefixes
+- **Steam non-Steam shortcut**: for Steam prefixes, whether the existing Vortex shortcut was integrated; `skipped` means no matching shortcut was found, `attention_required` means the file could not be integrated or parsed. A pending restore is retried by Install / Update, not by Verify. A running Steam is handled before Install / Update: waiting too long cancels the whole operation.
+- **Steam Library artwork**: for Steam prefixes, whether the four appid-prefixed PNGs are present in that Steam user's `config/grid/`; reported as `skipped` when no matching shortcut exists or the artwork is not installed/available, or `attention_required` when the artwork cannot be read
+- **Heroic shortcut**: for Heroic prefixes, whether the existing Heroic sideload Vortex entry is integrated; reported as not applicable for Steam and Lutris prefixes
+- **Lutris entry and pre-launch hook**: for Lutris prefixes, whether the existing Lutris entry and the OVLS pre-launch hook are integrated; reported as not applicable for Steam and Heroic prefixes
 - **Steam library**: checked by verification and included in command-line JSON (`installation.steam_library`); not shown as a separate line in the graphical installer or OVLS Manager
 
 For most problems, run **Install / Update** from OVLS Manager or `bash install.sh update` to repair the installation. This is **not** guaranteed for the Extension `host.json` states described below.
@@ -43,6 +44,9 @@ If any check fails, OVLS Manager will show an error message explaining what is w
 | State | Meaning | What to do |
 |-------|---------|------------|
 | `unchanged` | Installed Extension and `host.json` match the generated files. | Nothing. |
+| `not_installed` | The Extension directory is missing in the prefix. | Run Install / Update. |
+| `invalid_target` | The Extension path is a symlink or not a directory. | Inspect it; OVLS will not replace or delete it. |
+| `invalid_managed_file` | A discovery snapshot is a symlink or not a regular file. | Inspect it; OVLS will not replace or delete it. |
 | `drifted` / `missing_files` | A managed file differs from the generated version. | Run Install / Update; it rewrites only OVLS-owned files. |
 | `host_map_issues` | Count of damaged entries in the saved v2 `volumes` map. Non-zero means at least one saved volume was invalid and was not reused. | Run Install / Update; valid volumes are kept and the damaged entries are rebuilt when Steam libraries are available. |
 | `stale_host` | `host.json` exists but the prefix `z:` drive mapping (`pfx/dosdevices/z:`) is missing, so OVLS cannot describe host paths. | Restore the `z:` drive mapping in the prefix, then verify again. Install / Update will not overwrite or delete the existing file. Do not remove `host.json` unless you intend to lose the staging fix. |
@@ -60,11 +64,14 @@ OVLS writes logs to the following locations:
 | Vortex log | `<prefix>/pfx/drive_c/users/<user>/AppData/Roaming/Vortex/vortex.log` | Vortex application log; OVLS extension lines start with `OVLS9` |
 | OVLS launch log | `$XDG_STATE_HOME/ovls/launch.log` (typically `~/.local/state/ovls/launch.log`) | Vortex launch and Proton output |
 | OVLS NXM log | `$XDG_DATA_HOME/ovls/nxm.log` (typically `~/.local/share/ovls/nxm.log`) | Vortex output for `nxm://` links |
+| OVLS NXM direct log | `$XDG_DATA_HOME/ovls/nxm-direct.log` | Output of the direct NXM fallback launch for Heroic/Lutris; overwritten on each launch, no rotated copies |
 | Heroic discovery watcher log | `$XDG_STATE_HOME/ovls/refresh-heroic-discovery-<hash>.log` (typically `~/.local/state/ovls/refresh-heroic-discovery-<hash>.log`) | Diagnostics for the Heroic discovery watcher (single-run refresh loop while Vortex runs for a Heroic prefix) |
 | Heroic discovery watcher lock | `$XDG_STATE_HOME/ovls/refresh-heroic-discovery-<hash>.lock` (same directory) | Per-prefix single-instance lock for the watcher |
+| Lutris discovery watcher log/lock | `$XDG_STATE_HOME/ovls/refresh-lutris-discovery-<hash>.log` / `.lock` | Same diagnostics and single-instance lock for the Lutris discovery watcher |
+| Watcher launch log | `$XDG_STATE_HOME/ovls/watcher-launch.log` | Output of the managed pre-launch refresher script (trimmed in place when it grows past 512 KB) |
 | OVLS package log | `$XDG_DATA_HOME/ovls/ovls/ovls.log` (default `~/.local/share/ovls/ovls/ovls.log` when `XDG_DATA_HOME` is unset) | OVLS package manager log (currently no records) |
 
-The OVLS launch and NXM logs are limited to 1 MB each, with two rotated copies (`launch.log.1`, `launch.log.2`, and the same for `nxm.log`). The Heroic discovery watcher log is bounded (trimmed in place when it grows past 512 KB, keeping the last 128 KB). Older output is discarded automatically. Uninstall removes OVLS launch/NXM logs and their rotated copies, and also removes owned Heroic watcher files (`refresh-heroic-discovery-*.log`, `refresh-heroic-discovery-*.lock`, watcher temp leftovers, and `watcher-launch.log*`) from the OVLS state directory.
+The OVLS launch and NXM logs are limited to 1 MB each, with two rotated copies (`launch.log.1`, `launch.log.2`, and the same for `nxm.log`). The Heroic and Lutris discovery watcher logs are bounded (trimmed in place when they grow past 512 KB, keeping the last 128 KB). Older output is discarded automatically. Uninstall removes OVLS launch/NXM logs and their rotated copies, and also removes owned Heroic and Lutris watcher files (`refresh-heroic-discovery-*.log/.lock`, `refresh-lutris-discovery-*.log/.lock`, watcher temp leftovers, and `watcher-launch.log*`) from the OVLS state directory.
 
 ## Common problems and solutions
 
@@ -85,11 +92,15 @@ This means your staging folder is on a different filesystem volume than your gam
 
 ### Vortex.exe not found in prefix
 
-OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe` in your selected prefix. OVLS accepts a prefix from the config, a known location, or the Steam `compatdata/*` scan in the main root and in mounted additional libraries only when both `pfx/drive_c/users/` and `Vortex.exe` are present. If nothing is found, Install offers a directory chooser; **Select Vortex prefix (pfx)** always opens it. **Solution:** Install the official Vortex by adding `vortex-setup-*.exe` as a non-Steam game and running it once with a Proton compatibility tool (DW-Proton or GE-Proton are recommended, but not required), or pass `--prefix /path/to/compatdata` explicitly. If another valid prefix is already installed, open **Select Vortex prefix (pfx)** and select its directory manually. **Select Vortex prefix (pfx)** opens a system dialog for manual directory selection and does not use the automatic list of found prefixes.
+OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe` in your selected prefix. OVLS accepts a prefix from the config, a known location, the Steam `compatdata/*` scan in the main root and in mounted additional libraries, Heroic configuration or Lutris installations only when both `pfx/drive_c/users/` and `Vortex.exe` are present. If nothing is found, Install offers a directory chooser; **Select Vortex prefix (pfx)** always opens it. **Solution:** Install the official Vortex by adding `vortex-setup-*.exe` as a non-Steam game and running it once with a Proton compatibility tool (DW-Proton or GE-Proton are recommended, but not required), or pass `--prefix /path/to/compatdata` explicitly. If another valid prefix is already installed, open **Select Vortex prefix (pfx)** and select its directory manually. **Select Vortex prefix (pfx)** opens a system dialog for manual directory selection and does not use the automatic list of found prefixes.
 
 ### Heroic Epic / GOG games are not detected in Vortex
 
-If a Heroic Epic or GOG game is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+If a Heroic Epic or GOG game is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+
+### Lutris GOG / Epic games are not detected in Vortex
+
+If a Lutris GOG or Epic game is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). Check the Lutris discovery watcher log (`refresh-lutris-discovery-*` in the OVLS state directory) for skipped entries and their reasons. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
 
 ### NXM links do not open in Vortex
 

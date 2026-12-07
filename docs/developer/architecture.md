@@ -26,6 +26,7 @@ Responsible for:
 - Linux desktop integration, including registration and transmission of `nxm://`
 - User configuration and system diagnostics
 - For Heroic native Epic/GOG discovery, managing only OVLS-owned service data in the selected Proton prefix and OVLS data directory as needed, and removing it on uninstall; the Extension continues to apply safe Heroic discovery matches through the existing snapshot/apply flow
+- For Lutris discovery, reading Lutris configuration and game YAML read-only, building and refreshing the Lutris discovery snapshot, and managing only OVLS-owned fields of the existing Lutris entry (with baseline/restore) when the prefix belongs to Lutris
 
 ### Vortex Extension
 
@@ -34,15 +35,15 @@ Responsible for:
 - Initialization
 - Reading the Vortex state needed for staging detection
 - Polling of Vortex state and notifications for the deployment-failure case (no Vortex event subscription)
-- Permitted Vortex actions: `SET_MOD_INSTALL_PATH` for the staging folder and `ADD_DISCOVERED_GAME` for safe Heroic discovery matches
+- Permitted Vortex actions: `SET_MOD_INSTALL_PATH` for the staging folder and `ADD_DISCOVERED_GAME` for safe Heroic and Lutris discovery matches
 
-The extension does **not** perform system-level operations.
+The extension does **not** perform privileged system-level operations: it can create the staging target folder and its marker only through the staging-fix flow, and dispatch only the Vortex actions listed above.
 
 ## Design Principles
 
 - **Non-invasive**: OVLS does not modify official Vortex executable files or Vortex user settings directly. It adds its own extension into Vortex's plugin directory and creates system shortcuts/handlers; OVLS-owned extension files are removed on uninstall.
 - **Separation of concerns**: System-level tasks (Proton, prefix, filesystem) run outside Vortex; Vortex-context tasks run inside the extension.
-- **Independence**: The external component and the Extension have no runtime communication channel. New Extension commands are not added without a concrete use case.
+- **Independence**: There is no two-way IPC between the external component and the Extension; they exchange only one-way OVLS-managed files (discovery snapshots and the pending NXM handoff). New Extension commands are not added without a concrete use case.
 - **Safety**: The Extension reads only the Vortex state needed for staging detection. It does not expose confidential data and does not perform system operations.
 
 ## Relationship to Official Vortex

@@ -12,16 +12,20 @@ def wine_z_root(prefix_path):
         prefix = Path(prefix_path).expanduser().resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
         return None
-    z_link = prefix / "pfx" / "dosdevices" / "z:"
-    try:
-        if not z_link.is_symlink():
-            return None
-        z_target = Path(os.readlink(z_link))
-        if not z_target.is_absolute():
-            z_target = z_link.parent / z_target
-        return z_target.resolve(strict=False)
-    except (OSError, RuntimeError, ValueError):
-        return None
+    # compatdata-like prefixes keep the Wine tree under pfx/; a Lutris
+    # WINEPREFIX has drive_c/dosdevices directly.
+    for base in (prefix / "pfx", prefix):
+        z_link = base / "dosdevices" / "z:"
+        try:
+            if not z_link.is_symlink():
+                continue
+            z_target = Path(os.readlink(z_link))
+            if not z_target.is_absolute():
+                z_target = z_link.parent / z_target
+            return z_target.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
 
 
 def wine_path_from_host(host_path, z_root):

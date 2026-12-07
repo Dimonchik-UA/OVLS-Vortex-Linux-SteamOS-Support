@@ -158,7 +158,7 @@ function resolveGameForMatch(game, getGame) {
 }
 
 function indexKnownByStoreId(knownGames, getGame) {
-  const index = {};
+  const index = Object.create(null);
   for (const game of knownGames) {
     const resolved = resolveGameForMatch(game, getGame);
     if (!resolved || !resolved.queryArgs) continue;
@@ -184,7 +184,7 @@ function indexKnownByStoreId(knownGames, getGame) {
 const STORED_APPID_FIELDS = { gog: 'gogAppId', epic: 'epicAppId' };
 
 function indexKnownByStoredAppId(knownGames) {
-  const index = {};
+  const index = Object.create(null);
   for (const game of knownGames) {
     const gameId = normalizeId(safeGet(game, 'id'));
     if (!gameId) continue;
@@ -229,7 +229,7 @@ function knownGameName(game, getGame) {
 // details.epicAppId/gogAppId or queryArgs, but do register a stable game name.
 // Match only on exact normalized name with a single known candidate.
 function indexKnownByName(knownGames, getGame) {
-  const index = {};
+  const index = Object.create(null);
   for (const game of knownGames) {
     const gameId = normalizeId(safeGet(game, 'id'));
     if (!gameId) continue;

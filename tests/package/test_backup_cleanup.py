@@ -9,6 +9,7 @@ Backup snapshot structure created by copy_tree() is:
 where <stamp> matches _stamp() i.e. YYYY-MM-DD_HHMMSS_ffffff.
 """
 
+import json
 import os
 import shutil
 import sys
@@ -417,6 +418,75 @@ class BackupCleanupTest(unittest.TestCase):
         self.assertTrue(unknown.is_file())
         self.assertTrue(backups_root.is_dir())
         self.assertEqual(len(result["removed"]), 5)
+
+    def test_remove_backups_keeps_baselines_of_other_prefixes(self):
+        backups_root = package.backups_root()
+        backups_root.mkdir(parents=True)
+        steam_baseline = backups_root / package.steam_shortcuts.BASELINE_NAME
+        steam_baseline.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "entries": {
+                        "user:1:/games/other": {
+                            "user": "user",
+                            "appid": 1,
+                            "prefix": "/games/other",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        heroic_baseline = backups_root / package.heroic_shortcuts.BASELINE_NAME
+        heroic_baseline.write_text(
+            json.dumps({"version": 1, "entries": {"k": {"app_name": "vortex"}}}),
+            encoding="utf-8",
+        )
+        pending = backups_root / package.steam_shortcuts.PENDING_NAME
+        pending.write_text(
+            json.dumps({"reason": "partial_restore", "items": [{"element": "shortcut:Exe"}]}),
+            encoding="utf-8",
+        )
+        media = backups_root / "lutris-media"
+        media.mkdir()
+        (media / "old-banner.jpg").write_bytes(b"x")
+        empty_media = backups_root / "lutris-media-empty"
+        empty_media.mkdir()
+
+        result = package.remove_backups()
+
+        self.assertTrue(steam_baseline.is_file())
+        self.assertTrue(heroic_baseline.is_file())
+        self.assertTrue(pending.is_file())
+        self.assertTrue((media / "old-banner.jpg").is_file())
+        self.assertTrue(media.is_dir())
+        self.assertTrue(empty_media.is_dir())  # not a recognized OVLS-owned name
+        self.assertEqual(result["removed"], [])
+
+    def test_remove_backups_drops_pending_without_baseline(self):
+        backups_root = package.backups_root()
+        backups_root.mkdir(parents=True)
+        pending = backups_root / package.steam_shortcuts.PENDING_NAME
+        pending.write_text(
+            json.dumps({"reason": "partial_restore", "items": [{"element": "shortcut:Exe"}]}),
+            encoding="utf-8",
+        )
+
+        package.remove_backups()
+
+        # Nothing is left to restore against, so the retry marker is useless.
+        self.assertFalse(pending.exists())
+
+    def test_remove_backups_removes_empty_lutris_media_dir(self):
+        backups_root = package.backups_root()
+        backups_root.mkdir(parents=True)
+        media = backups_root / "lutris-media"
+        media.mkdir()
+
+        package.remove_backups()
+
+        self.assertFalse(media.exists())
 
 
 if __name__ == "__main__":

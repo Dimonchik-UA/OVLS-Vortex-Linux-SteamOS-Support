@@ -161,8 +161,8 @@ def confirm(message):
     return bool(result is not None and result.returncode == 0)
 
 
-def _start_watcher(prefix):
-    """Start the Heroic discovery watcher in background (best-effort).
+def _start_watcher(prefix, command="refresh-heroic-discovery"):
+    """Start a discovery watcher in background (best-effort).
 
     The watcher is a separate process that exits when Vortex closes. We do not
     wait for it. Duplicate prevention is handled by the watcher's own lock.
@@ -170,7 +170,7 @@ def _start_watcher(prefix):
     cmd = [
         sys.executable,
         str(Path(__file__).resolve().parent / "ovls.py"),
-        "refresh-heroic-discovery",
+        command,
         "--prefix",
         str(prefix),
         "--watch",
@@ -309,14 +309,37 @@ def run(argv=None):
     try:
         import ovls as _ovls
         heroic_prefix = _ovls._is_heroic_vortex_prefix(prefix)
+        lutris_prefix = _ovls._is_lutris_vortex_prefix(prefix)
     except Exception:
         _ovls = None
         heroic_prefix = False
+        lutris_prefix = False
+
+    # Same rule as the Heroic snapshot above: discovery data belongs to the
+    # prefix, not to the launcher that happens to own it.
+    try:
+        snap = extension_installer.refresh_lutris_snapshot(str(prefix))
+        if snap.get("status") not in ("unchanged", "not_installed"):
+            print(f"OVLS: lutris discovery snapshot: {snap.get('status')}", file=sys.stderr)
+    except Exception as exc:
+        print(f"OVLS: lutris discovery snapshot refresh failed: {exc}", file=sys.stderr)
 
     if heroic_prefix:
         proton_path = None
         try:
             result = _ovls._spawn_heroic_vortex(
+                str(prefix),
+                vortex_args=extra_vortex_args,
+                log_path=str(desktop.state_home() / "ovls" / "launch.log"),
+                vortex_exe=str(vortex),
+            )
+        except (OSError, ValueError) as exc:
+            show_message(f"Could not start Vortex:\n{exc}")
+            return 2
+    elif lutris_prefix:
+        proton_path = None
+        try:
+            result = _ovls._spawn_lutris_vortex(
                 str(prefix),
                 vortex_args=extra_vortex_args,
                 log_path=str(desktop.state_home() / "ovls" / "launch.log"),
@@ -348,6 +371,11 @@ def run(argv=None):
             _start_watcher(str(prefix))
         except Exception as exc:
             print(f"OVLS: watcher start failed: {exc}", file=sys.stderr)
+    if lutris_prefix:
+        try:
+            _start_watcher(str(prefix), "refresh-lutris-discovery")
+        except Exception as exc:
+            print(f"OVLS: lutris watcher start failed: {exc}", file=sys.stderr)
 
     payload = {
         "status": "launched",

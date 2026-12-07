@@ -24,6 +24,7 @@ import manager
 import setup_ui
 import shortcuts
 import heroic_watcher
+import lutris_watcher
 
 DEFAULT_EXTENSION = str(layout.ROOT / layout.EXTENSION_TREE)
 
@@ -69,6 +70,8 @@ def cmd_launch(args):
 
         if _is_heroic_vortex_prefix(args.prefix):
             return _run_heroic_vortex(args.prefix, args.vortex, vortex_args=extra_args)
+        if _is_lutris_vortex_prefix(args.prefix):
+            return _run_lutris_vortex(args.prefix, args.vortex, vortex_args=extra_args)
 
         return proton.launch_vortex(
             args.proton or _default_proton(args.prefix),
@@ -87,11 +90,12 @@ def _default_proton(prefix=None):
 
 
 def _is_heroic_vortex_prefix(prefix):
-    try:
-        import heroic
-        return heroic.vortex_prefix_info(prefix) is not None
-    except Exception:
-        return False
+    # One detector for install, UI, launch and NXM.
+    return package._is_heroic_vortex_prefix(prefix)
+
+
+def _is_lutris_vortex_prefix(prefix):
+    return package._is_lutris_vortex_prefix(prefix)
 
 
 def _heroic_nxm_launch_url(app_name, uri):
@@ -132,9 +136,10 @@ def _vortex_running_in_prefix(prefix):
     direct -d delivery attempt instead of a relaunch.
 
     Detection is prefix-aware: a Vortex.exe process counts only when its
-    environment links it to the target prefix (STEAM_COMPAT_DATA_PATH == prefix
-    or WINEPREFIX == <prefix>/pfx). If /proc is unavailable or process data
-    cannot be read, returns False (no unjustified positive).
+    environment links it to the target prefix (STEAM_COMPAT_DATA_PATH == prefix,
+    WINEPREFIX == <prefix>/pfx for Steam/Heroic, or WINEPREFIX == prefix for
+    Lutris). If /proc is unavailable or process data cannot be read, returns
+    False (no unjustified positive).
     """
     try:
         prefix_path = Path(prefix).expanduser()
@@ -189,8 +194,15 @@ def _vortex_running_in_prefix(prefix):
             if compat and os.path.realpath(str(Path(compat).expanduser())) == target_prefix:
                 return True
             wineprefix = env.get("WINEPREFIX")
-            if wineprefix and os.path.realpath(str(Path(wineprefix).expanduser())) == target_pfx:
-                return True
+            if wineprefix:
+                wineprefix_real = os.path.realpath(str(Path(wineprefix).expanduser()))
+                # Steam/Heroic use <prefix>/pfx.
+                if wineprefix_real == target_pfx:
+                    return True
+                # Lutris uses the prefix itself; only relevant when there is
+                # no pfx entry (with pfx -> . both paths already match above).
+                if wineprefix_real == target_prefix and not os.path.exists(str(prefix_path / "pfx")):
+                    return True
         except Exception:
             continue
 
@@ -257,19 +269,34 @@ def _heroic_runner_command(prefix, vortex_exe, uri=None, vortex_args=None):
 
 def _find_vortex_userdata_dirs(prefix):
     prefix = Path(prefix).expanduser()
-    users_dir = prefix / "pfx" / "drive_c" / "users"
+    users_dirs = [prefix / "pfx" / "drive_c" / "users"]
+    direct = prefix / "drive_c" / "users"
+    if direct != users_dirs[0]:
+        # Lutris prefixes are Wine prefixes themselves (no pfx wrapper);
+        # pfx stays first so Steam/Heroic behavior is unchanged.
+        users_dirs.append(direct)
     found = []
-    if not users_dir.is_dir():
-        return found
-    try:
-        for user_dir in users_dir.iterdir():
-            if not user_dir.is_dir():
-                continue
-            candidate = user_dir / "AppData" / "Roaming" / "Vortex"
-            if candidate.is_dir():
+    seen = set()
+    for users_dir in users_dirs:
+        if not users_dir.is_dir():
+            continue
+        try:
+            for user_dir in users_dir.iterdir():
+                if not user_dir.is_dir():
+                    continue
+                candidate = user_dir / "AppData" / "Roaming" / "Vortex"
+                if not candidate.is_dir():
+                    continue
+                try:
+                    key = str(candidate.resolve())
+                except OSError:
+                    key = str(candidate)
+                if key in seen:
+                    continue
+                seen.add(key)
                 found.append(candidate)
-    except OSError:
-        return found
+        except OSError:
+            continue
     # Prefer steamuser if present for determinism.
     found.sort(key=lambda p: (0 if p.parts[-4] == "steamuser" else 1, str(p)))
     return found
@@ -308,16 +335,9 @@ def _write_pending_nxm(prefix, uri):
     raise ValueError(f"Could not write pending NXM file: {last_err}")
 
 
-def _spawn_heroic_vortex(prefix, vortex_args=None, log_path=None, vortex_exe=None, uri=None):
-    """Detached Heroic launch. Autonomous: no Steam discovery/client path."""
+def _spawn_detached(cmd, env, log_path=None):
+    """Start a detached process and capture its output in one diagnostic log."""
     import subprocess
-    prefix = Path(prefix).expanduser()
-    exe = Path(vortex_exe).expanduser() if vortex_exe else (
-        prefix / "pfx" / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
-    )
-    if not exe.is_file():
-        raise ValueError(f"Vortex.exe not found: {exe}")
-    cmd, env = _heroic_runner_command(prefix, exe, uri=uri, vortex_args=vortex_args)
     resolved_log = str(Path(log_path).expanduser()) if log_path else None
     log_f = None
     if resolved_log:
@@ -350,6 +370,41 @@ def _spawn_heroic_vortex(prefix, vortex_args=None, log_path=None, vortex_exe=Non
     return result
 
 
+def _spawn_heroic_vortex(prefix, vortex_args=None, log_path=None, vortex_exe=None, uri=None):
+    """Detached Heroic launch. Autonomous: no Steam discovery/client path."""
+    prefix = Path(prefix).expanduser()
+    exe = Path(vortex_exe).expanduser() if vortex_exe else (
+        prefix / "pfx" / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
+    )
+    if not exe.is_file():
+        raise ValueError(f"Vortex.exe not found: {exe}")
+    cmd, env = _heroic_runner_command(prefix, exe, uri=uri, vortex_args=vortex_args)
+    return _spawn_detached(cmd, env, log_path)
+
+
+def _spawn_lutris_vortex(prefix, vortex_args=None, log_path=None, vortex_exe=None, uri=None):
+    """Detached Lutris launch. Uses the runner configured for the prefix."""
+    import lutris
+    prefix = Path(prefix).expanduser()
+    if vortex_exe:
+        exe = Path(vortex_exe).expanduser()
+    else:
+        wine_prefix = lutris._vortex_wine_prefix(prefix) or prefix
+        exe = wine_prefix / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
+    if not exe.is_file():
+        raise ValueError(f"Vortex.exe not found: {exe}")
+    args = [str(a) for a in (vortex_args or []) if str(a)]
+    if uri:
+        # -d URI must be present; keep the URI next to -d and never duplicate it.
+        if "-d" not in args:
+            args = ["-d", str(uri)] + args
+        elif str(uri) not in args:
+            index = args.index("-d")
+            args = args[: index + 1] + [str(uri)] + args[index + 1:]
+    cmd, env = lutris.runner_command(prefix, exe, arguments=args)
+    return _spawn_detached(cmd, env, log_path)
+
+
 def _spawn_heroic_nxm_direct(prefix, uri):
     """Fallback direct NXM launch (diagnostics/fallback)."""
     return _spawn_heroic_vortex(
@@ -368,6 +423,22 @@ def _run_heroic_vortex(prefix, vortex_exe, vortex_args=None):
     if not exe.is_file():
         raise ValueError(f"Vortex.exe not found: {exe}")
     cmd, env = _heroic_runner_command(prefix, exe, uri=None, vortex_args=vortex_args)
+    return subprocess.run(cmd, env=env, check=False).returncode
+
+
+def _run_lutris_vortex(prefix, vortex_exe, vortex_args=None):
+    """Foreground Lutris launch for cmd_launch.
+
+    Uses the runner configured for the Lutris game that owns the prefix
+    (Wine build or umu/Proton), without any Steam dependency.
+    """
+    import subprocess
+    prefix = Path(prefix).expanduser()
+    exe = Path(vortex_exe).expanduser()
+    if not exe.is_file():
+        raise ValueError(f"Vortex.exe not found: {exe}")
+    import lutris
+    cmd, env = lutris.runner_command(prefix, exe, arguments=vortex_args)
     return subprocess.run(cmd, env=env, check=False).returncode
 
 
@@ -415,6 +486,51 @@ def cmd_nxm(args):
                     "uri": uri,
                     "handler": "heroic_protocol",
                     "app_name": app["app_name"],
+                    "prefix": str(prefix),
+                })
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError) as exc:
+            print(f"NXM handler failed: {exc}", file=sys.stderr)
+            return 2
+
+    if _is_lutris_vortex_prefix(prefix):
+        try:
+            if _vortex_running_in_prefix(prefix):
+                try:
+                    result = _write_pending_nxm(prefix, uri)
+                    result.update({
+                        "status": "queued",
+                        "uri": uri,
+                        "handler": "lutris_extension_handoff",
+                        "prefix": str(prefix),
+                    })
+                except Exception as handoff_exc:
+                    # Fallback: direct launch (may hit single-instance race).
+                    result = _spawn_lutris_vortex(
+                        prefix,
+                        vortex_args=["-d", uri],
+                        log_path=str(desktop.data_home() / "ovls" / "nxm-direct.log"),
+                        uri=uri,
+                    )
+                    result.update({
+                        "status": "launched",
+                        "uri": uri,
+                        "handler": "lutris_direct_running",
+                        "prefix": str(prefix),
+                        "handoff_error": str(handoff_exc),
+                    })
+            else:
+                result = _spawn_lutris_vortex(
+                    prefix,
+                    vortex_args=["-d", uri],
+                    log_path=str(desktop.data_home() / "ovls" / "nxm-direct.log"),
+                    uri=uri,
+                )
+                result.update({
+                    "status": "launched",
+                    "uri": uri,
+                    "handler": "lutris_direct",
                     "prefix": str(prefix),
                 })
             print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -524,6 +640,13 @@ def cmd_install(args):
             except Exception as exc:
                 heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
         result["heroic_discovery_snapshot"] = heroic_discovery_snapshot
+        lutris_discovery_snapshot = {"status": "skipped", "reason": "dry_run" if args.dry_run else "not_attempted"}
+        if not args.dry_run:
+            try:
+                lutris_discovery_snapshot = extension_installer.refresh_lutris_snapshot(args.prefix)
+            except Exception as exc:
+                lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
+        result["lutris_discovery_snapshot"] = lutris_discovery_snapshot
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if backup_root is not None and result.get("status") == "ok":
             package._cleanup_old_backups(args.backup_root)
@@ -555,6 +678,12 @@ def cmd_verify(args):
         except Exception as exc:
             heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
         result["heroic_discovery_snapshot"] = heroic_discovery_snapshot
+        lutris_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+        try:
+            lutris_discovery_snapshot = extension_installer.refresh_lutris_snapshot(args.prefix)
+        except Exception as exc:
+            lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
+        result["lutris_discovery_snapshot"] = lutris_discovery_snapshot
         print(json.dumps(result, indent=2, ensure_ascii=False))
         registry_state = result.get("vortex_registry", {})
         print(
@@ -629,6 +758,27 @@ def cmd_refresh_heroic_discovery(args):
         return 0 if result.get("status") in ("stopped", "already_running") else 1
 
     result = extension_installer.refresh_heroic_snapshot(str(prefix))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("status") in ("written", "unchanged") else 1
+
+
+def cmd_refresh_lutris_discovery(args):
+    """Refresh the managed Lutris discovery snapshot, optionally watching."""
+    try:
+        prefix = Path(args.prefix).expanduser().resolve()
+    except OSError as exc:
+        print(f"Invalid prefix: {exc}", file=sys.stderr)
+        return 2
+
+    if args.watch:
+        result = lutris_watcher.watch(
+            prefix,
+            interval=args.interval,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("status") in ("stopped", "already_running") else 1
+
+    result = extension_installer.refresh_lutris_snapshot(str(prefix))
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0 if result.get("status") in ("written", "unchanged") else 1
 
@@ -815,6 +965,23 @@ def main():
         help="Seconds between refresh passes in --watch mode",
     )
 
+    p = sub.add_parser(
+        "refresh-lutris-discovery",
+        help="Refresh (or watch) the managed Lutris discovery snapshot",
+    )
+    p.add_argument("--prefix", required=True, help="Wine prefix used by the Vortex Extension")
+    p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Keep the snapshot in sync until Vortex exits (blocking)",
+    )
+    p.add_argument(
+        "--interval",
+        type=int,
+        default=lutris_watcher.WATCH_INTERVAL_SECONDS,
+        help="Seconds between refresh passes in --watch mode",
+    )
+
     p = sub.add_parser("diagnostics")
     p.add_argument("--prefix", default=None)
 
@@ -837,6 +1004,7 @@ def main():
         "package": cmd_package,
         "check-fs": cmd_check_fs,
         "refresh-heroic-discovery": cmd_refresh_heroic_discovery,
+        "refresh-lutris-discovery": cmd_refresh_lutris_discovery,
         "diagnostics": cmd_diagnostics,
     }
     return handlers[args.command](args)

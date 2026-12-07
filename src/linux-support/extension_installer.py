@@ -8,12 +8,13 @@ from pathlib import Path
 import filesystem
 import heroic
 import heroic_discovery
+import lutris
 import steam
 import tempfiles
 
 
 EXTENSION_ID = "ovls-json-ipc-v2"
-MANAGED_FILES = ("info.json", "index.js", "heroicDiscovery.js")
+MANAGED_FILES = ("info.json", "index.js", "heroicDiscovery.js", "lutrisDiscovery.js")
 # Generated on install: describes the Windows view of the host mods directory so
 # the extension can offer a same-drive staging folder. Removed with the rest.
 HOST_FILE = "host.json"
@@ -21,6 +22,9 @@ HOST_FILE = "host.json"
 # Extension through its native discovery flow. Managed like host.json but
 # not a staging blocker.
 HEROIC_DISCOVERY_FILE = heroic_discovery.SNAPSHOT_FILENAME
+# Generated on install: Lutris discovery snapshot applied by the Vortex
+# Extension through its native discovery flow. Managed like the Heroic one.
+LUTRIS_DISCOVERY_FILE = lutris.DISCOVERY_SNAPSHOT_FILENAME
 
 # Vortex skips plugin directories whose name ends with ".installing" while it
 # scans the plugin directory (renderer.js: /\.installing$/i.test(name)).
@@ -430,8 +434,30 @@ def _heroic_snapshot_bytes(prefix_path, home=None, existing_heroic=None):
     return _snapshot_payload(snapshot, existing_heroic)
 
 
+def _lutris_snapshot_bytes(prefix_path, existing_lutris=None, snapshot=None):
+    """Deterministic bytes for the managed Lutris discovery snapshot."""
+    if snapshot is None:
+        snapshot = lutris.build_discovery_snapshot(prefix_path)
+    if existing_lutris:
+        try:
+            old = json.loads(
+                existing_lutris.decode("utf-8")
+                if isinstance(existing_lutris, bytes)
+                else existing_lutris
+            )
+        except Exception:
+            old = None
+        if (
+            isinstance(old, dict)
+            and lutris.semantic_snapshot(old) == lutris.semantic_snapshot(snapshot)
+        ):
+            return existing_lutris if isinstance(existing_lutris, bytes) else lutris.snapshot_bytes(old)
+    return lutris.snapshot_bytes(snapshot)
+
+
 def _read_source_package(
-    source_path, prefix_path=None, home=None, steam_root=None, existing_host=None, existing_heroic=None
+    source_path, prefix_path=None, home=None, steam_root=None, existing_host=None,
+    existing_heroic=None, existing_lutris=None,
 ):
     source = Path(source_path).expanduser().resolve(strict=True)
     if not source.is_dir():
@@ -463,6 +489,9 @@ def _read_source_package(
         package_files[HEROIC_DISCOVERY_FILE] = _heroic_snapshot_bytes(
             prefix_path, home=home, existing_heroic=existing_heroic
         )
+        package_files[LUTRIS_DISCOVERY_FILE] = _lutris_snapshot_bytes(
+            prefix_path, existing_lutris=existing_lutris
+        )
     return source, package_files
 
 
@@ -476,10 +505,12 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
 
     existing_host = _read_installed_host(target)
     existing_heroic = _read_installed_file(target, HEROIC_DISCOVERY_FILE)
+    existing_lutris = _read_installed_file(target, LUTRIS_DISCOVERY_FILE)
     try:
         source, source_bytes = _read_source_package(
             source_path, prefix_path, home=home, steam_root=steam_root,
             existing_host=existing_host, existing_heroic=existing_heroic,
+            existing_lutris=existing_lutris,
         )
     except HostMapRepairError as exc:
         return {
@@ -523,6 +554,16 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             "extension_id": EXTENSION_ID,
             "target": str(target),
             "invalid_managed_file": str(heroic_path),
+        }
+    lutris_path = target / LUTRIS_DISCOVERY_FILE
+    if target.is_dir() and (
+        lutris_path.is_symlink() or (lutris_path.exists() and not lutris_path.is_file())
+    ):
+        return {
+            "status": "invalid_managed_file",
+            "extension_id": EXTENSION_ID,
+            "target": str(target),
+            "invalid_managed_file": str(lutris_path),
         }
 
     if target.is_dir() and all(
@@ -607,7 +648,7 @@ def remove_extension(prefix_path):
 
     removed = []
     skipped = []
-    for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE):
+    for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE, LUTRIS_DISCOVERY_FILE):
         package_file = target / name
         if package_file.is_symlink() or not package_file.exists():
             continue
@@ -771,3 +812,57 @@ def refresh_heroic_snapshot(prefix_path, home=None):
     except OSError as exc:
         return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
     return {"status": "written", "target": str(snapshot_path), "sync": sync}
+
+
+def refresh_lutris_snapshot(prefix_path, install_dir=None):
+    """Best-effort refresh of the managed Lutris discovery snapshot.
+
+    Writes ``lutris-discovery.json`` into the installed OVLS extension dir.
+    Returns a status dict; never raises for missing Lutris/games/prefix mapping.
+    """
+    try:
+        _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
+    except (OSError, ValueError) as exc:
+        return {"status": "unresolved", "reason": str(exc)}
+    target = plugins_dir / EXTENSION_ID
+    if target.is_symlink() or not target.is_dir():
+        return {"status": "not_installed", "target": str(target)}
+    snapshot_path = target / LUTRIS_DISCOVERY_FILE
+    if snapshot_path.is_symlink() or (snapshot_path.exists() and not snapshot_path.is_file()):
+        return {"status": "invalid_managed_file", "target": str(snapshot_path)}
+    existing = _read_installed_file(target, LUTRIS_DISCOVERY_FILE)
+    try:
+        snapshot = lutris.build_discovery_snapshot(prefix_path, install_dir=install_dir)
+        payload = _lutris_snapshot_bytes(prefix_path, existing_lutris=existing, snapshot=snapshot)
+    except Exception as exc:
+        return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
+    if existing == payload:
+        return {
+            "status": "unchanged",
+            "target": str(snapshot_path),
+            "game_count": len(snapshot.get("games") or []),
+        }
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{LUTRIS_DISCOVERY_FILE}.", suffix=".tmp", dir=str(target)
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, snapshot_path)
+        finally:
+            try:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+            except OSError:
+                pass
+    except OSError as exc:
+        return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
+    return {
+        "status": "written",
+        "target": str(snapshot_path),
+        "game_count": len(snapshot.get("games") or []),
+    }

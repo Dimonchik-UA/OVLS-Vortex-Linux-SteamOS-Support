@@ -24,7 +24,7 @@ The keyboard, touch and text-input limitations described in "Input limitations i
 
 ## Staging folder restrictions
 
-Mod deployment requires the staging folder to be on the same filesystem volume as the game installation. Under Proton `Z:` maps to `/`, matching drive letters do not prove that home and an SD card are the same volume. OVLS offers to move the staging folder when Vortex reports deployment problems, but it does not automatically move an existing non-empty staging folder.
+Mod deployment requires the staging folder to be on the same filesystem volume as the game installation. Under Proton `Z:` maps to `/`, matching drive letters do not prove that home and an SD card are the same volume. OVLS offers to move the staging folder when Vortex reports deployment problems, but it does not automatically move a staging folder that already has registered mods.
 
 With `host.json` v2, staging targets for additional Steam libraries are generated from `libraryfolders.vdf` and the filesystem mount point reported by Linux `findmnt`; the Extension uses the longest matching volume anchor and stays passive when the map is invalid or the volume is unknown. A temporarily unmounted library does not create a false `verify` drift while its registration remains, but a newly added library that is unavailable cannot get a volume until its filesystem is mounted. An automatic staging move on a real SD card still needs verification on SteamOS.
 
@@ -42,8 +42,8 @@ The Vortex Extension loaded inside Vortex has limited capabilities:
 
 - It can read Vortex state and notifications by polling (within an allowlist), including the deployment-failure notification
 - It does not subscribe to Vortex events (it emits `start-download-url` for NXM handoff and polls state via `onStateChange`)
-- It can dispatch `SET_MOD_INSTALL_PATH` for the staging-folder fix and `ADD_DISCOVERED_GAME` for safe Heroic discovery matches
-- It cannot perform system-level operations
+- It can dispatch `SET_MOD_INSTALL_PATH` for the staging-folder fix and `ADD_DISCOVERED_GAME` for safe Heroic and Lutris discovery matches
+- It cannot perform privileged system-level operations (it can create the staging target folder and marker for the staging fix)
 
 Some advanced mod management features may not be available through the extension alone.
 
@@ -99,15 +99,29 @@ These issues were not observed on Proton-GE Latest and DW-Proton Latest in the s
 
 OVLS detects Heroic installations read-only and can use Heroic configuration for prefix discovery and Heroic runner selection. However:
 
-- OVLS does not modify Heroic-installed games or their Wine prefixes. For a Heroic Vortex prefix, Install/Update may update the existing Heroic sideload Vortex entry and Uninstall restores its OVLS-managed fields from the baseline. For native Epic and GOG discovery through Heroic, OVLS may create and remove only its own service data when needed; that data is treated as OVLS-owned and removed on uninstall, while your own files and settings remain unchanged.
-- For Heroic Auto Discovery refresh, OVLS may manage only the `beforeLaunchScriptPath` field of that Heroic Vortex sideload entry, install/remove its own managed refresher script, and run a short-lived watcher while Vortex is running for that prefix. The watcher refreshes only the managed `heroic-discovery.json` snapshot and does not modify the Vortex prefix, games, mods, Vortex settings, or Steam. Hook/startup failures are non-fatal and must not block Heroic launch.
-- Official Vortex does not automatically detect Heroic games by default. Manual addition in Vortex remains the confirmed user path (see [Supported environment](environment.md)). OVLS 0.7.0 includes Heroic Auto Discovery (snapshot + extension apply, GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`); the snapshot-refresh hook/watcher is included in 0.7.5.
-- Vortex must have a corresponding game extension for the Heroic game (e.g., a GOG or Epic game extension) for mods to be managed.
+- OVLS does not modify Heroic-installed games or their Wine prefixes. For a Heroic Vortex prefix, Install / Update may update the existing Heroic sideload Vortex entry and Uninstall restores its OVLS-managed fields from the baseline. For native Epic and GOG discovery through Heroic, OVLS may create and remove only its own service data when needed; that data is treated as OVLS-owned and removed on uninstall, while your own files and settings remain unchanged.
+- For Heroic Auto Discovery refresh, OVLS may manage only the `beforeLaunchScriptPath` field of that Heroic Vortex sideload entry, install/remove its own managed refresher script, and run a short-lived watcher while Vortex is running for that prefix. The watcher refreshes the managed `heroic-discovery.json` snapshot and OVLS-owned Epic/GOG service data; it does not modify Vortex settings, games, mods or Steam. Hook/startup failures are non-fatal and must not block Heroic launch.
+- OVLS updates the Heroic sideload entry only when its executable is the Vortex installer or the installed `Vortex.exe` belonging to that Heroic prefix. If both native and Flatpak Heroic have a matching entry, the operation is skipped as ambiguous instead of guessing.
+- For Flatpak Heroic, OVLS may add a narrow read-only Flatpak filesystem override for its data directory; it is removed on restore/uninstall.
+- Official Vortex does not automatically detect Heroic games by default. If OVLS Auto Discovery does not match a title (for example because no matching game extension is installed), add it manually in Vortex (see [Supported environment](environment.md)). OVLS 0.7.0 includes Heroic Auto Discovery (snapshot + extension apply, GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`); the snapshot-refresh hook/watcher is included in 0.7.5.
+- Vortex must have a corresponding game extension for the Heroic game (e.g., a GOG or Epic game extension) for mods to be managed; it can be installed later, after which a discovery refresh picks the game up.
 - OVLS does not auto-add Heroic install directories to `host.json` volumes. Heroic handles Linux paths and same-volume staging for its games; OVLS staging fix still applies when Vortex reports a deployment problem.
 - Zoom Platform (experimental Heroic store) is not yet supported by OVLS discovery/parsing.
 - Only native and Flatpak Heroic installations are detected. Other installation methods (AppImage, custom paths) may not be found unless they use the standard configuration directories.
 - If both native and Flatpak Heroic are installed, games from both are merged. Duplicate games (same runner and game ID) are deduplicated.
 - Heroic Auto Discovery has been validated end-to-end on a real installed title through Heroic; other titles may require a matching Vortex game extension.
+
+## Lutris integration
+
+OVLS detects Lutris installations read-only and can use Lutris configuration for prefix discovery and runner selection. However:
+
+- OVLS does not modify Lutris-installed games or their Wine prefixes. For a Lutris Vortex prefix, Install / Update may update the existing Lutris entry (executable, visible name, artwork, database flags, pre-launch hook), and Uninstall restores the OVLS-managed fields from the baseline only if you did not change them. Other games, global settings and the configured runner are never changed.
+- Lutris must be closed while OVLS changes those fields: Install / Update waits up to five minutes and is cancelled on timeout; Uninstall is blocked while Lutris runs.
+- For Lutris Auto Discovery refresh, OVLS installs its own managed pre-launch script and runs a short-lived watcher while Vortex is running; it refreshes only the managed `lutris-discovery.json` snapshot and does not modify the Vortex prefix, games, mods, Vortex settings or Steam.
+- Official Vortex does not automatically detect Lutris games by default. Vortex needs a matching game extension for the title; it can be installed later, after which a discovery refresh picks the game up.
+- OVLS does not launch Lutris games. Vortex launches games through its own game extensions or manual game configuration.
+- Only native and Flatpak Lutris installations are detected. Steam games from Lutris are not included in the Lutris discovery snapshot (Vortex's own Steam store handles them).
+- Lutris discovery reads `pga.db` and game YAML read-only; only the OVLS-managed fields of the Vortex entry are written (see above). A missing or unreadable Lutris installation simply yields no Lutris data.
 
 ## No automatic game detection for all games
 

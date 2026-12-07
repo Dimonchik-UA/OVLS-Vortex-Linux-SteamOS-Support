@@ -232,6 +232,8 @@ class SetupUiTest(unittest.TestCase):
         text = self.show_info.call_args[0][0]
         self.assertIn("Steam artwork: skipped", text)
         self.assertIn("Steam artwork: steam_running", text)
+        # Notes continue the summary without an empty line in between.
+        self.assertNotIn("\n\nSteam artwork: steam_running", text)
 
     def test_install_shows_warning_when_steam_shortcut_is_skipped(self):
         result = self._install_result("skipped", "steam_running")
@@ -470,6 +472,47 @@ class SetupUiTest(unittest.TestCase):
         self.assertIn(skipped["path"], message)
         self.show_info.assert_not_called()
 
+    def test_lutris_prefix_install_is_independent_of_steam(self):
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "prefix_kind": "lutris",
+            "copy": {"status": "installed"},
+            "installation": {"extension": {"status": "installed"}},
+            "nxm_handler": {"status": "installed"},
+            "shortcuts": {"status": "ok"},
+            "steam_shortcut": {"status": "skipped", "reason": "managed_by_lutris"},
+            "heroic_shortcut": {"status": "skipped", "reason": "not_applicable"},
+            "lutris_shortcut": {"status": "ok"},
+        }
+        with mock.patch.object(setup_ui.package, "install", return_value=result), \
+             mock.patch.object(setup_ui, "_is_heroic_vortex_prefix", return_value=False), \
+             mock.patch.object(setup_ui, "_is_lutris_vortex_prefix", return_value=True), \
+             mock.patch.object(setup_ui, "_lutris_runner_label", return_value="GE-Proton (Latest)"), \
+             mock.patch.object(setup_ui, "warn_lutris_running"):
+            setup_ui.action_install()
+
+        self.show_info.assert_called_once()
+        message = self.show_info.call_args[0][0]
+        self.assertIn("Lutris shortcut: ok", message)
+        self.assertNotIn("Steam shortcut:", message)
+        self.show_message.assert_not_called()
+
+    def test_lutris_prefix_label_names_lutris(self):
+        with mock.patch.object(setup_ui.package, "_prefix_kind", return_value="lutris"), \
+             mock.patch.object(setup_ui, "_lutris_runner_label", return_value="GE-Proton (Latest)"):
+            label = setup_ui._prefix_display_label(self.prefix)
+        self.assertTrue(label.startswith("Lutris (GE-Proton (Latest))"), label)
+        self.assertFalse(label.startswith("Steam"))
+
+    def test_mixed_prefix_label_follows_prefix_kind(self):
+        # A prefix registered in both Steam and Lutris is labelled by the same
+        # classification that install/verify/uninstall use (Steam wins).
+        with mock.patch.object(setup_ui.package, "_prefix_kind", return_value="steam"), \
+             mock.patch.object(setup_ui, "_lutris_runner_label", return_value="GE-Proton (Latest)"):
+            label = setup_ui._prefix_display_label(self.prefix)
+        self.assertFalse(label.startswith("Lutris"), label)
+
     def test_uninstall_without_installation_does_nothing(self):
         with mock.patch.object(setup_ui.package, "uninstall") as uninstall:
             setup_ui.action_uninstall()
@@ -483,6 +526,41 @@ class SetupUiTest(unittest.TestCase):
         with mock.patch.object(setup_ui.package, "uninstall") as uninstall:
             setup_ui.action_uninstall()
 
+        uninstall.assert_not_called()
+
+    def test_uninstall_warns_after_confirmation(self):
+        self._manifest()
+        events = []
+
+        def confirm(*_args, **_kwargs):
+            events.append("confirm")
+            return True
+
+        self.confirm.side_effect = confirm
+        result = {"status": "ok", "prefix": str(self.prefix), "installation": {}, "shortcuts": {}}
+        with mock.patch.object(
+            setup_ui, "warn_steam_running", side_effect=lambda *_: events.append("steam")
+        ), mock.patch.object(
+            setup_ui, "warn_heroic_running", side_effect=lambda *_: events.append("heroic")
+        ), mock.patch.object(
+            setup_ui, "warn_lutris_running", side_effect=lambda *_: events.append("lutris")
+        ), mock.patch.object(setup_ui.package, "uninstall", return_value=result):
+            setup_ui.action_uninstall()
+
+        self.assertEqual(events, ["confirm", "steam", "heroic", "lutris"])
+
+    def test_uninstall_cancel_does_not_warn(self):
+        self._manifest()
+        self.confirm.return_value = False
+        with mock.patch.object(setup_ui, "warn_steam_running") as steam, \
+             mock.patch.object(setup_ui, "warn_heroic_running") as heroic, \
+             mock.patch.object(setup_ui, "warn_lutris_running") as lutris, \
+             mock.patch.object(setup_ui.package, "uninstall") as uninstall:
+            setup_ui.action_uninstall()
+
+        steam.assert_not_called()
+        heroic.assert_not_called()
+        lutris.assert_not_called()
         uninstall.assert_not_called()
 
     def test_uninstall_blocked_keeps_everything(self):
@@ -577,6 +655,29 @@ class SetupUiTest(unittest.TestCase):
         self.assertIn("Steam shortcut reason: not_integrated", text)
         self.assertIn("Steam artwork: skipped", text)
         self.assertIn("Steam artwork reason: artwork_not_installed", text)
+
+    def test_verify_shows_lutris_shortcut_and_hook(self):
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "prefix_kind": "lutris",
+            "copy": {"status": "unchanged"},
+            "shortcuts": {"status": "ok", "files": {}},
+            "lutris_shortcut": {"status": "ok"},
+            "lutris_prelaunch": {"status": "ok"},
+        }
+        with mock.patch.object(setup_ui.package, "verify", return_value=result), \
+                mock.patch.object(
+                    setup_ui.updater, "current_local_version", return_value="0.8.0"
+                ), mock.patch.object(
+                    setup_ui, "_lutris_runner_label", return_value="GE-Proton (Latest)"
+                ):
+            setup_ui.action_verify()
+
+        text = self.show_info.call_args[0][0]
+        self.assertIn("Lutris shortcut: ok", text)
+        self.assertIn("Lutris pre-launch hook: ok", text)
+        self.assertNotIn("Steam shortcut:", text)
 
     def test_verify_shows_exactly_one_local_version_line(self):
         result = {

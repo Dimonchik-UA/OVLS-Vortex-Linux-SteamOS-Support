@@ -10,12 +10,12 @@ When you download a mod in Vortex, it is first unpacked into a staging folder. V
 
 ## How OVLS helps
 
-When Vortex reports a deployment failure, the staging folder is empty, and `host.json` provides a target on the game's volume, the extension shows a **"Move staging folder"** button in its notification. There is no separate manual "request fix" path. Clicking it:
+When Vortex reports a deployment failure, Vortex has no mods registered for the game, and `host.json` provides a target on the game's volume, the extension shows a **"Move staging folder"** button in its notification. There is no separate manual "request fix" path. Clicking it:
 
 1. Creates a new staging folder on the game's volume.
 2. Updates Vortex's staging setting to point to the new location.
 
-OVLS never moves an existing non-empty staging folder. The button appears only for the deployment-failure notification (`test-valid-activator`), with empty staging and a valid target from `host.json`.
+OVLS never moves a staging folder that already has registered mods. The button appears only for the deployment-failure notification (`test-valid-activator`), when Vortex has no mods registered for the game, and with a valid target from `host.json`.
 
 ## Staging folder location
 
@@ -36,7 +36,7 @@ Heroic game install directories are not auto-added to `host.json` volumes by OVL
 
 ## Limitations
 
-- OVLS does not move an existing non-empty staging folder. The move is offered only when Vortex reports the `test-valid-activator` deployment failure, staging is empty, and `host.json` provides a valid target; there is no manual trigger for this button.
+- OVLS does not move a staging folder that already has registered mods. The move is offered only when Vortex reports the `test-valid-activator` deployment failure, no mods are registered for the game, and `host.json` provides a valid target; there is no manual trigger for this button.
 - SD-card staging targets are generated from the real Steam libraries; an automatic staging move on a real SD card still needs verification on SteamOS.
 - SteamOS Game Mode is only partially verified; see [Known limitations](limitations.md). R2/L2 triggers work via SteamOS input handling; other controller interactions with Vortex UI elements have not been fully tested.
 
@@ -49,4 +49,4 @@ If Vortex reports **"Mods can't be deployed."**:
 3. Click **Move staging folder**.
 4. Restart Vortex if needed and try deploying mods again.
 
-If no notification appears, staging may be non-empty, `host.json` may be v1, or the game volume may not be in the generated `volumes` map. Otherwise ensure the game and staging folders are on the same volume and that the staging folder is writable.
+If no notification appears, Vortex may have mods registered for the game, `host.json` may be v1, or the game volume may not be in the generated `volumes` map. Otherwise ensure the game and staging folders are on the same volume and that the staging folder is writable.

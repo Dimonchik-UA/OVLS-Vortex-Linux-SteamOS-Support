@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,7 @@ import core  # noqa: E402
 import diagnostics  # noqa: E402
 import heroic  # noqa: E402
 import launcher  # noqa: E402
+import lutris  # noqa: E402
 import manager  # noqa: E402
 import package  # noqa: E402
 import proton  # noqa: E402
@@ -77,6 +79,58 @@ class PrefixDetectionTest(unittest.TestCase):
         valid = self._make_prefix(self.compatdata, 222)
 
         self.assertEqual(package.detect_prefix_candidates(), [valid])
+
+    def test_lutris_vortex_prefix_is_a_candidate(self):
+        lutris_data = self.home / ".local" / "share" / "lutris"
+        (lutris_data / "games").mkdir(parents=True)
+        prefix = self.home / "Games" / "vortex"
+        (prefix / "drive_c" / "users").mkdir(parents=True)
+        vortex = prefix / "drive_c" / "Program Files" / "Vortex"
+        vortex.mkdir(parents=True)
+        (vortex / "Vortex.exe").write_bytes(b"stub")
+        (prefix / "pfx").symlink_to(".")
+        connection = sqlite3.connect(str(lutris_data / "pga.db"))
+        connection.executescript(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, slug TEXT, runner TEXT, "
+            "executable TEXT, directory TEXT, installed INTEGER, configpath TEXT, service TEXT, service_id TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO games VALUES (1, 'Vortex', 'vortex', 'wine', NULL, ?, 1, 'vortex-1', NULL, NULL)",
+            (str(prefix),),
+        )
+        connection.commit()
+        connection.close()
+        (lutris_data / "games" / "vortex-1.yml").write_text("game:\n  prefix: %s\n" % prefix, encoding="utf-8")
+
+        expected = prefix.resolve()
+        self.assertIn(expected, package.detect_prefix_candidates())
+        self.assertEqual(package.detect_prefix(), expected)
+
+    def test_lutris_prefix_without_pfx_is_discovered_but_not_selectable(self):
+        # OVLS operations need <prefix>/pfx; Lutris normally creates it as a
+        # symlink. Without it the prefix is discovered but not offered.
+        lutris_data = self.home / ".local" / "share" / "lutris"
+        (lutris_data / "games").mkdir(parents=True)
+        prefix = self.home / "Games" / "nopfx"
+        (prefix / "drive_c" / "users").mkdir(parents=True)
+        vortex = prefix / "drive_c" / "Program Files" / "Vortex"
+        vortex.mkdir(parents=True)
+        (vortex / "Vortex.exe").write_bytes(b"stub")
+        connection = sqlite3.connect(str(lutris_data / "pga.db"))
+        connection.executescript(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, slug TEXT, runner TEXT, "
+            "executable TEXT, directory TEXT, installed INTEGER, configpath TEXT, service TEXT, service_id TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO games VALUES (1, 'Vortex', 'vortex', 'wine', NULL, ?, 1, 'vortex-1', NULL, NULL)",
+            (str(prefix),),
+        )
+        connection.commit()
+        connection.close()
+        (lutris_data / "games" / "vortex-1.yml").write_text("game:\n  prefix: %s\n" % prefix, encoding="utf-8")
+
+        self.assertEqual([Path(p).resolve() for p in lutris.find_vortex_prefixes()], [prefix.resolve()])
+        self.assertNotIn(prefix.resolve(), package.detect_prefix_candidates())
 
     def test_no_vortex_explains_how_to_install_it(self):
         self.assertIsNone(package.detect_prefix())

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -173,7 +174,7 @@ class PackageTest(unittest.TestCase):
         self.assertTrue((self.app / "README.md").is_file(), "user guide must be installed")
         self.assertIn("README.md", (self.app / "MANIFEST.sha256").read_text(encoding="utf-8"))
         self.assertEqual(
-            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.8.0"
+            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.9.0"
         )
         self.assertTrue((self.app / "install.sh").is_file())
         self.assertTrue((self.app / "src" / "linux-support" / "ovls.py").is_file())
@@ -227,6 +228,124 @@ class PackageTest(unittest.TestCase):
 
         verified = package.verify(prefix=str(self.prefix))
         self.assertEqual(verified["status"], "ok", verified)
+
+    def _install_lutris_entry(self):
+        """A Lutris-managed Vortex entry pointing at self.prefix."""
+        lutris_dir = self.home / ".local" / "share" / "lutris"
+        games = lutris_dir / "games"
+        games.mkdir(parents=True)
+        connection = sqlite3.connect(str(lutris_dir / "pga.db"))
+        try:
+            connection.execute(
+                "CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, slug TEXT, "
+                "runner TEXT, executable TEXT, directory TEXT, installed INTEGER, "
+                "configpath TEXT, service TEXT, service_id TEXT, "
+                "has_custom_banner INTEGER, has_custom_coverart_big INTEGER)"
+            )
+            connection.execute(
+                "INSERT INTO games (id, name, slug, runner, directory, installed, configpath) "
+                "VALUES (1, 'Vortex', 'vortex', 'wine', ?, 1, 'vortex-1')",
+                (str(self.prefix),),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        (games / "vortex-1.yml").write_text(
+            "game:\n"
+            f"  exe: {self.prefix}/pfx/drive_c/Program Files/Vortex/Vortex.exe\n"
+            f"  prefix: {self.prefix}\n"
+            "wine:\n  version: ge-proton\n",
+            encoding="utf-8",
+        )
+
+    def _install_heroic_entry(self):
+        """A Heroic sideload Vortex app whose winePrefix is self.prefix."""
+        cfg_dir = self.home / ".config" / "heroic"
+        app_name = "vtx1"
+        vortex_exe = self.prefix / "pfx/drive_c/Program Files/Vortex/Vortex.exe"
+        library = {
+            "games": [
+                {
+                    "runner": "sideload",
+                    "app_name": app_name,
+                    "title": "Vortex Installer",
+                    "install": {
+                        "executable": str(vortex_exe),
+                        "platform": "Windows",
+                        "is_dlc": False,
+                    },
+                    "folder_name": str(vortex_exe.parent),
+                    "is_installed": True,
+                    "canRunOffline": True,
+                }
+            ]
+        }
+        (cfg_dir / "sideload_apps").mkdir(parents=True)
+        (cfg_dir / "sideload_apps" / "library.json").write_text(
+            json.dumps(library, indent=2), encoding="utf-8"
+        )
+        (cfg_dir / "GamesConfig").mkdir()
+        (cfg_dir / "GamesConfig" / f"{app_name}.json").write_text(
+            json.dumps(
+                {
+                    app_name: {
+                        "winePrefix": str(self.prefix),
+                        "wineVersion": {
+                            "bin": "/usr/bin/proton",
+                            "name": "Proton-Test",
+                            "type": "proton",
+                        },
+                    },
+                    "version": "v0",
+                    "explicit": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (cfg_dir / "config.json").write_text(
+            json.dumps({"defaultSettings": {}, "version": "v0"}), encoding="utf-8"
+        )
+        return app_name
+
+    def test_heroic_only_prefix_full_cycle_without_steam(self):
+        # Only Heroic: no Steam inside the prefix and no Steam on the host.
+        shutil.rmtree(self.prefix / "pfx/drive_c/Program Files (x86)/Steam")
+        shutil.rmtree(self.steam_root)
+        self._install_heroic_entry()
+
+        with mock.patch("heroic_shortcuts.wait_until_closed", return_value=True):
+            installed = self._install()
+            self.assertEqual(installed["status"], "ok", installed)
+            self.assertEqual(installed["prefix_kind"], "heroic")
+            self.assertEqual(installed["steam_shortcut"]["reason"], "not_applicable")
+
+            verified = package.verify(prefix=str(self.prefix))
+            self.assertEqual(verified["status"], "ok", verified)
+            self.assertEqual(verified["prefix_kind"], "heroic")
+
+            removed = package.uninstall(prefix=str(self.prefix))
+        self.assertEqual(removed["status"], "ok", removed)
+        self.assertEqual(removed["prefix_kind"], "heroic")
+
+    def test_lutris_only_prefix_full_cycle_without_steam(self):
+        # Only Lutris: no Steam inside the prefix and no Steam on the host.
+        shutil.rmtree(self.prefix / "pfx/drive_c/Program Files (x86)/Steam")
+        shutil.rmtree(self.steam_root)
+        self._install_lutris_entry()
+
+        with mock.patch("lutris_wait.wait_until_closed", return_value=True):
+            installed = self._install()
+            self.assertEqual(installed["status"], "ok", installed)
+            self.assertEqual(installed["prefix_kind"], "lutris")
+            self.assertEqual(installed["steam_shortcut"]["reason"], "managed_by_lutris")
+
+            verified = package.verify(prefix=str(self.prefix))
+            self.assertEqual(verified["status"], "ok", verified)
+            self.assertEqual(verified["prefix_kind"], "lutris")
+
+            removed = package.uninstall(prefix=str(self.prefix))
+        self.assertEqual(removed["status"], "ok", removed)
+        self.assertEqual(removed["prefix_kind"], "lutris")
 
     def test_repeated_install_is_idempotent(self):
         self._install()
@@ -710,9 +829,9 @@ class PackageTest(unittest.TestCase):
         self._install()
         core_file = self.package / "src" / "linux-support" / "core.py"
         original = core_file.read_text(encoding="utf-8")
-        self.assertIn('VERSION = "0.8.0"', original)
+        self.assertIn('VERSION = "0.9.0"', original)
         core_file.write_text(
-            original.replace('VERSION = "0.8.0"', 'VERSION = "0.3.1"'),
+            original.replace('VERSION = "0.9.0"', 'VERSION = "0.3.1"'),
             encoding="utf-8",
         )
 
@@ -739,7 +858,7 @@ class PackageTest(unittest.TestCase):
                 self._install(update=True)
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
-        self.assertEqual(updater.current_local_version(), "0.8.0")
+        self.assertEqual(updater.current_local_version(), "0.9.0")
 
     def test_install_fails_when_post_install_verification_fails(self):
         self._install()
@@ -747,7 +866,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -790,7 +909,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "updated")
         self.assertEqual(result["copy"]["changed"], [])
         self.assertEqual(result["copy"]["stale"], [])
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.8.0")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.9.0")
         self.assertTrue((self.app / "MANIFEST.sha256").is_file())
 
     def test_repeated_update_of_same_version_is_still_idempotent(self):
@@ -808,7 +927,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -819,7 +938,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
         self.assertIn(
-            'VERSION = "0.8.0"',
+            'VERSION = "0.9.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -829,7 +948,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -840,7 +959,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertFalse((self.app / "VERSION").exists())
         self.assertIn(
-            'VERSION = "0.8.0"',
+            'VERSION = "0.9.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -850,7 +969,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.8.0"', 'VERSION = "0.3.1"'
+                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -870,8 +989,8 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual(state["status"], "ok")
         self.assertEqual(state["version_status"], "ok")
-        self.assertEqual(state["version"], "0.8.0")
-        self.assertEqual(state["expected_version"], "0.8.0")
+        self.assertEqual(state["version"], "0.9.0")
+        self.assertEqual(state["expected_version"], "0.9.0")
 
     def test_manifest_status_rejects_outdated_version(self):
         self._install()
@@ -922,7 +1041,7 @@ class PackageTest(unittest.TestCase):
             )
 
         self.assertEqual(result["copy"]["status"], "unchanged")
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "0.8.0\n")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "0.9.0\n")
         self.assertEqual(package.manifest_status()["status"], "ok")
 
     def test_self_refresh_dry_run_with_stale_version_writes_nothing(self):
@@ -945,7 +1064,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "would_update")
         self.assertEqual(
             result["copy"]["version_repair"],
-            {"current": "0.0.1", "expected": "0.8.0"},
+            {"current": "0.0.1", "expected": "0.9.0"},
         )
 
     def test_failed_chmod_removes_already_copied_file(self):
@@ -974,7 +1093,7 @@ class PackageTest(unittest.TestCase):
     def test_manifest_status_rejects_version_symlink_and_update_replaces_it(self):
         self._install()
         target = self.app / "version-target"
-        target.write_text("0.8.0\n", encoding="utf-8")
+        target.write_text("0.9.0\n", encoding="utf-8")
         version = self.app / "VERSION"
         version.unlink()
         version.symlink_to(target)
@@ -986,7 +1105,7 @@ class PackageTest(unittest.TestCase):
         self._install(update=True)
 
         self.assertFalse(version.is_symlink())
-        self.assertEqual(version.read_text(encoding="utf-8"), "0.8.0\n")
+        self.assertEqual(version.read_text(encoding="utf-8"), "0.9.0\n")
 
     def test_manifest_status_rejects_conflicting_core_versions(self):
         self._install()

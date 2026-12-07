@@ -95,6 +95,25 @@ class TestHeroicDirectRunner(unittest.TestCase):
         self.assertIn("-d", cmd)
 
 
+class TestHeroicPrefixDetection(unittest.TestCase):
+    def test_sideload_app_counts_as_heroic_prefix(self):
+        # Same rule as package._is_heroic_vortex_prefix: launch/NXM must agree
+        # with install/UI for a prefix known only through its sideload app.
+        with mock.patch.object(heroic, "vortex_prefix_info", return_value=None), \
+             mock.patch.object(
+                 heroic, "find_heroic_vortex_sideload_app",
+                 return_value=({"app_name": "vortex"}, None),
+             ):
+            self.assertTrue(ovls._is_heroic_vortex_prefix("/prefix"))
+
+    def test_no_heroic_config_is_not_a_heroic_prefix(self):
+        with mock.patch.object(heroic, "vortex_prefix_info", return_value=None), \
+             mock.patch.object(
+                 heroic, "find_heroic_vortex_sideload_app", return_value=(None, None)
+             ):
+            self.assertFalse(ovls._is_heroic_vortex_prefix("/prefix"))
+
+
 class TestPendingNxmHandoff(unittest.TestCase):
     def test_write_pending_nxm_overwrites_single_file(self):
         import tempfile, json, os
@@ -431,7 +450,7 @@ class TestRemovePendingNxmFiles(unittest.TestCase):
             remove_logs = mocks[8]
             result = package.uninstall(prefix="/tmp/pfx")
 
-        remove_logs.assert_called_once_with()
+        remove_logs.assert_called_once_with(Path("/tmp/pfx"))
         self.assertEqual(result.get("logs"), {"removed": []})
 
 
@@ -487,6 +506,16 @@ class TestVortexRunningInPrefix(unittest.TestCase):
             100: {
                 "cmdline": b"/proton\0waitforexitandrun\0Z:\\Program Files\\Vortex\\Vortex.exe\0-d\0nxm://x\0",
                 "environ": b"STEAM_COMPAT_DATA_PATH=/games/pfxA\0WINEPREFIX=/games/pfxA/pfx\0",
+            }
+        }
+        self.assertTrue(self._run_with_proc(processes, prefix))
+
+    def test_detects_lutris_vortex_by_wineprefix_equal_prefix(self):
+        prefix = "/games/lutrisA"
+        processes = {
+            100: {
+                "cmdline": b"python3\0/games/lutrisA/pfx/drive_c/Program Files/Vortex/Vortex.exe\0",
+                "environ": b"WINEPREFIX=/games/lutrisA\0",
             }
         }
         self.assertTrue(self._run_with_proc(processes, prefix))

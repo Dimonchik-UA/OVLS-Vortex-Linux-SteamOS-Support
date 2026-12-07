@@ -33,7 +33,7 @@
   <main>
     <div class="eyebrow">Independent open-source project</div>
     <h1>OVLS</h1>
-    <p class="lead"><strong>Linux Support for Official Vortex.</strong> OVLS adds SteamOS/Linux integration that helps run the official Windows version of Vortex Mod Manager through Proton, including setups where Vortex is managed through Steam or Heroic Games Launcher.</p>
+    <p class="lead"><strong>Linux Support for Official Vortex.</strong> OVLS adds SteamOS/Linux integration that helps run the official Windows version of Vortex Mod Manager through Proton, including setups where Vortex is managed through Steam, Heroic Games Launcher or Lutris.</p>
 
     <div class="actions">
       <a class="button primary" href="https://github.com/Dimonchik-UA/Vortex-Linux-Support/releases/latest">Download latest release</a>
@@ -43,17 +43,17 @@
     <section class="panel">
       <h2>What OVLS provides</h2>
       <ul>
-        <li>Detects Vortex prefixes in Steam libraries and Heroic Games Launcher configuration, then launches the official Vortex application through the selected Proton/runner.</li>
-        <li>Integrates <code>nxm://</code> links, so Nexus Mods download links can be passed to Vortex (Steam prefix via Proton; Heroic prefix via Heroic handoff when available).</li>
-        <li>Installs a separate Vortex Extension for Linux-related staging-folder support and safe Heroic discovery snapshot apply.</li>
-        <li>Provides Steam/Heroic integration around Vortex: desktop/handler setup, and safe restore of only OVLS-managed Steam shortcut/artwork or Heroic sideload entry fields on uninstall.</li>
+        <li>Detects Vortex prefixes in Steam libraries, Heroic Games Launcher configuration and Lutris installations, then launches the official Vortex application through the selected Proton/runner.</li>
+        <li>Integrates <code>nxm://</code> links, so Nexus Mods download links can be passed to Vortex (Steam prefix via Proton; Heroic prefix via Heroic handoff when available; Lutris prefix via handoff or the Lutris runner).</li>
+        <li>Installs a separate Vortex Extension for Linux-related staging-folder support and safe Heroic/Lutris discovery snapshot apply.</li>
+        <li>Provides Steam, Heroic and Lutris integration around Vortex: desktop/handler setup, and safe restore of only OVLS-managed Steam shortcut/artwork, Heroic sideload entry or Lutris entry fields on uninstall.</li>
         <li>Includes OVLS Manager for installation, updates, verification, diagnostics, prefix selection and removal.</li>
       </ul>
       <p>OVLS is a separate compatibility layer. It does not modify the official Vortex application files or replace Vortex. It installs and manages its own Extension and desktop integration.</p>
     </section>
 
     <h2>Compatibility</h2>
-    <p>Testing has been performed on <strong>SteamOS 3.x in Desktop Mode (KDE Plasma)</strong>. DW-Proton Latest and Proton-GE Latest worked normally in the tests and are recommended, but are not required. Proton 11.0, Hotfix and Experimental showed window-display and cursor-position issues in testing.</p>
+    <p>Testing has been performed on <strong>SteamOS 3.x in Desktop Mode (KDE Plasma)</strong>; other Linux distributions are not verified. Official Vortex must run in a Wine/Proton prefix managed by Steam (optional), Heroic Games Launcher (optional) or Lutris (optional) - Steam is not required for OVLS itself. For Steam prefixes, DW-Proton Latest and Proton-GE Latest worked normally in the tests and are recommended, but are not required. Proton 11.0, Hotfix and Experimental showed window-display and cursor-position issues in testing.</p>
     <p>SteamOS Game Mode is only partially verified: with Vortex already open, NXM links are passed and text input works; with Vortex closed, NXM delivery is not guaranteed. Full support in Game Mode is not guaranteed. OVLS does not guarantee compatibility with every game or every future version of Vortex, SteamOS or Proton. See <a href="user/limitations.md">known limitations</a> before installing.</p>
 
     <h2>Installation</h2>
@@ -61,9 +61,9 @@
       <li>Download <code>OVLS-Installer.tar.gz</code> and <code>SHA256SUMS</code> from the <a href="https://github.com/Dimonchik-UA/Vortex-Linux-Support/releases/latest">latest GitHub release</a>.</li>
       <li>Verify the archive using <code>sha256sum -c SHA256SUMS</code>.</li>
       <li>Extract the archive and open the <code>OVLS Installer</code> folder.</li>
-      <li>Run <code>bash install.sh</code> and choose <strong>Install / Update</strong>.</li>
+      <li>Open the folder and double-click <code>OVLS Installer.desktop</code>; on SteamOS/KDE choose <strong>Trust and Launch</strong> if asked. In the graphical installer choose <strong>Install / Update</strong> (the same menu offers <strong>Verify</strong>, <strong>Help</strong> and <strong>Uninstall</strong>).</li>
     </ol>
-    <p>See the full <a href="user/installation.md">installation instructions</a> for requirements and details.</p>
+    <p>Alternatively, run <code>bash install.sh</code> from a terminal in the package folder. See the full <a href="user/installation.md">installation instructions</a> for requirements and details.</p>
 
     <h2>Documentation and project</h2>
     <div class="links">

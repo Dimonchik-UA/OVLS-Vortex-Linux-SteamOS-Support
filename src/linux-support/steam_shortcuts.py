@@ -862,7 +862,27 @@ def restore(
     result["status"] = "attention_required" if result["unrestored"] else "ok"
     if result["unrestored"] and result["reason"] is None:
         result["reason"] = "partial_restore"
+    if not dry_run and result["status"] == "ok" and result.get("baseline_source") == "file":
+        # This prefix is fully restored: drop its entry so backups for other
+        # prefixes survive the uninstall cleanup.
+        _drop_baseline_entry(key)
     return result
+
+
+def _drop_baseline_entry(key):
+    target = baseline_path()
+    baseline = _read_json(target)
+    if not isinstance(baseline, dict) or not isinstance(baseline.get("entries"), dict):
+        return
+    if baseline["entries"].pop(key, None) is None:
+        return
+    try:
+        if baseline["entries"]:
+            _write_json(target, baseline)
+        else:
+            target.unlink()
+    except OSError:
+        pass
 
 
 def integrate(prefix=None, saved_appid=None, stamp=None, dry_run=False, wait=True):

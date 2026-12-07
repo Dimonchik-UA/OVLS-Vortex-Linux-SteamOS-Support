@@ -16,10 +16,10 @@ OVLS is distributed as a standalone installer folder (`OVLS Installer`). The pac
 
 1. Copy the `OVLS Installer` folder to any location
 2. Close Vortex before installing
-3. Run `bash install.sh` (graphical menu) or `bash install.sh install --prefix <prefix>` (command line)
+3. Double-click `OVLS Installer.desktop` (or run `bash install.sh` for the graphical menu), or run `bash install.sh install --prefix <prefix>` on the command line
 4. Wait for completion
 
-The installer copies OVLS code to `~/.local/share/ovls/` (autonomous copy), installs the Extension into the Proton prefix plugin directory, registers the NXM handler, and creates desktop shortcuts:
+The installer copies OVLS code to `~/.local/share/ovls/` (autonomous copy), installs the Extension into the Proton prefix plugin directory, registers the NXM handler, creates desktop shortcuts and integrates the launcher entry that owns the selected prefix (Steam shortcut/artwork, Heroic sideload entry, or Lutris entry with its pre-launch hook):
 
 - `ovls-vortex.desktop` — applications menu **and** desktop, Name: `Vortex`, Comment: `Official Vortex on Linux`, Categories: `Game;`
 - `ovls-manager.desktop` — applications menu, Name: `OVLS Manager`, Comment: `OVLS Manager (Official Vortex Linux Support)`, Categories: `Utility;`
@@ -31,7 +31,7 @@ The installer copies OVLS code to `~/.local/share/ovls/` (autonomous copy), inst
 When launched, OVLS:
 
 1. Detects the Proton prefix (explicit argument, remembered prefix, or auto-detection)
-2. Resolves the prefix Proton tool from Steam's `CompatToolMapping` first, then from the installed tool recorded in `compatdata/<appid>/config_info`; prefers DW-Proton / Proton-GE and then any Proton only if neither source gives an installed tool (no version is required. Proton-GE and DW-Proton Latest showed no window issues in testing; Proton 11.0, Hotfix, Experimental did), and launches the official Windows `Vortex.exe` through it
+2. Resolves the prefix Proton tool from Steam's `CompatToolMapping` first, then from the installed tool recorded in `compatdata/<appid>/config_info`; prefers DW-Proton / Proton-GE and then any Proton only if neither source gives an installed tool (no version is required. Proton-GE and DW-Proton Latest showed no window issues in testing; Proton 11.0, Hotfix, Experimental did), and launches the official Windows `Vortex.exe` through it. For a Heroic or Lutris prefix the runner configured in that launcher is used instead of a Steam Proton tool
 3. The Extension loads inside Vortex and periodically checks for the deployment-failure case
 4. The Extension acts only through the Vortex API; there is no IPC channel to the external component
 
@@ -49,9 +49,9 @@ Update is transactional: new files are staged first, previous files are backed u
 
 Run `bash install.sh uninstall` or use OVLS Manager (Uninstall). Uninstall:
 
-- Waits up to five minutes for Steam to close (never kills or restarts it), then restores only the four shortcut fields and four artwork files that OVLS changed from the immutable baseline. If Steam is still running after the timeout, uninstall is blocked before components are removed. Fields changed after OVLS and artwork with a different hash are kept and listed in the result. Without a baseline, the oldest suitable timestamped backup is used as a temporary baseline for this uninstall; no permanent baseline is created. If no such backup exists, the original state is reported as unknown and no automatic restore is attempted; the Non-Steam shortcut is never created or deleted.
-- Removes OVLS-owned files (installed copy, saved prefix config, shortcuts, NXM handler, OVLS logs with their managed `.1`/`.2` copies, update cache, recognized OVLS temporary files, `mimeapps.list.ovls-backup-*`, recognized registry backups, Steam baseline/pending and recognized timestamped backup directories under the default `backups/` root) after reporting any element that could not be restored; unknown files in `backups/`, unrelated temporary files such as `.ovls-stage-*` or `.libraryfolders-*.tmp`, and a custom `--backup-root` outside the default directory are kept
-- Removes Extension from the Proton prefix plugin directory (all OVLS-owned files: `info.json`, `index.js`, `heroicDiscovery.js`, and the generated `host.json` and `heroic-discovery.json`)
+- For a Steam prefix, waits up to five minutes for Steam to close (never kills or restarts it), then restores only the four shortcut fields and four artwork files that OVLS changed from the immutable baseline (all-or-nothing for the shortcut fields: one conflict leaves all four untouched); for a Heroic or Lutris prefix it waits for that launcher instead and restores only the OVLS-managed fields of the Heroic sideload entry or Lutris entry. If Steam is still running after the timeout, uninstall is blocked before components are removed. Fields changed after OVLS and artwork with a different hash are kept and listed in the result. Without a baseline, the oldest suitable timestamped backup is used as a temporary baseline for this uninstall; no permanent baseline is created. If no such backup exists, the original state is reported as unknown and no automatic restore is attempted; the Non-Steam shortcut is never created or deleted.
+- Removes OVLS-owned files (installed copy, saved prefix config, shortcuts, NXM handler, OVLS logs with their managed `.1`/`.2` copies, update cache, recognized OVLS temporary files, `mimeapps.list.ovls-backup-*`, recognized registry backups, Steam/Heroic/Lutris baseline and pending files that are no longer needed, and recognized timestamped backup directories under the default `backups/` root) after reporting any element that could not be restored; unknown files in `backups/`, unrelated temporary files such as `.ovls-stage-*` or `.libraryfolders-*.tmp`, and a custom `--backup-root` outside the default directory are kept
+- Removes Extension from the Proton prefix plugin directory (all OVLS-owned files: `info.json`, `index.js`, `heroicDiscovery.js`, `lutrisDiscovery.js`, and the generated `host.json`, `heroic-discovery.json` and `lutris-discovery.json`)
 - Removes leftover data of the former JSON IPC channel (`OVLS_IPC_V2` in the Vortex folder), keeping any other files there
 - Does **not** remove or roll back: Vortex, prefix, Proton, `state.v2`, games, mods, staging folders, `settings.mods.installPath`, user settings, other shortcuts or Steam profiles, the Vortex uninstall registration, or Steam's `config/libraryfolders.vdf`
 

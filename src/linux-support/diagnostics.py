@@ -39,4 +39,10 @@ def collect_all(steam_root=None, prefix_path=None):
     except Exception as exc:
         result["heroic"] = {"found": False, "errors": [str(exc)]}
 
+    try:
+        import lutris
+        result["lutris"] = lutris.lutris_status()
+    except Exception as exc:
+        result["lutris"] = {"found": False, "errors": [str(exc)]}
+
     return result

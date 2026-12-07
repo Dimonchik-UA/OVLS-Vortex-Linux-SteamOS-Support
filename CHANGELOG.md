@@ -2,6 +2,35 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 0.9.0
+
+**Status:** released 2026-12-07 as `v0.9.0`.
+
+Adds Lutris support alongside Steam and Heroic, and makes prefix integration more consistent across the three launchers.
+
+### Added
+
+- Lutris support: OVLS detects native and Flatpak Lutris installations, discovers Vortex prefixes, and launches Vortex with the Wine/Proton runner configured in Lutris.
+- Lutris entry integration: OVLS updates only its own fields of the existing Vortex entry (executable when missing or a setup stub, visible name, icon, banner, cover and their database flags, pre-launch hook) and restores them on uninstall when you did not change them.
+- Lutris Auto Discovery: supported GOG and Epic games installed through Lutris are offered to Vortex's native discovery, with a pre-launch hook that keeps discovery fresh while Vortex runs.
+- NXM links for Lutris prefixes are handed to a running Vortex or start it through the Lutris runner.
+
+### Changed
+
+- Steam, Heroic and Lutris integrations are independent: each Vortex prefix uses its own launch path and runner resolution.
+- OVLS waits for Steam, Heroic or Lutris to close before changing that launcher's files, and uninstall is blocked while the launcher is still running.
+- The documentation now describes the launcher entry used to start Vortex for each prefix type instead of the Steam shortcut for all of them.
+
+### Fixed
+
+- Steam library configuration is now written through the stable `Z:` drive and repaired when every path points at a Wine drive that no longer exists, so Steam games are no longer lost from Vortex.
+- Vortex launched through Lutris receives the executable as a Windows path, matching Lutris and keeping the game drive mapping correct.
+- Epic games whose Lutris entry points at the store launcher prefix are resolved from their Epic manifests.
+- A store game sharing a Wine prefix with its store launcher is no longer dropped from discovery.
+- Verify no longer reports a problem for Heroic or Lutris prefixes that have no Steam inside the prefix.
+- Repeated Lutris integration no longer overwrites names, icons or artwork you changed.
+- Uninstall keeps baselines that are still needed for other Vortex prefixes.
+
 ## 0.8.0
 
 **Status:** released 2026-12-06 as `v0.8.0`.

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import desktop
 import extension_installer
+import filesystem
 import heroic_discovery
 import layout
 import registry
@@ -197,9 +198,15 @@ def ensure_steam_library(prefix, steam_root=None, dry_run=False):
 
     libraries, host_root = _steam_libraries(steam_root)
     state["host_steam_root"] = host_root
+    z_root = filesystem.wine_z_root(prefix)
     wine_paths = []
     for library in libraries:
-        wine = _wine_path(prefix, library)
+        # Prefer Z: - a permanent Wine drive. Other drive letters in
+        # dosdevices can be runtime artifacts (Proton/umu) that disappear
+        # after Vortex exits; Vortex then loses its Steam games.
+        wine = filesystem.wine_path_from_host(library, z_root) if z_root else None
+        if not wine:
+            wine = _wine_path(prefix, library)
         if wine and wine not in wine_paths:
             wine_paths.append(wine)
     state["wine_libraries"] = wine_paths
@@ -235,9 +242,13 @@ def installed_state(prefix, source):
     existing_heroic = extension_installer._read_installed_file(
         target, extension_installer.HEROIC_DISCOVERY_FILE
     )
+    existing_lutris = extension_installer._read_installed_file(
+        target, extension_installer.LUTRIS_DISCOVERY_FILE
+    )
     try:
         source_dir, source_bytes = extension_installer._read_source_package(
             source, prefix, existing_host=existing_host, existing_heroic=existing_heroic,
+            existing_lutris=existing_lutris,
         )
     except extension_installer.HostMapRepairError as exc:
         return {
@@ -284,6 +295,11 @@ def installed_state(prefix, source):
     if heroic_path.is_symlink() or (heroic_path.exists() and not heroic_path.is_file()):
         result["status"] = "invalid_managed_file"
         result["invalid_managed_file"] = str(heroic_path)
+        return result
+    lutris_path = target / extension_installer.LUTRIS_DISCOVERY_FILE
+    if lutris_path.is_symlink() or (lutris_path.exists() and not lutris_path.is_file()):
+        result["status"] = "invalid_managed_file"
+        result["invalid_managed_file"] = str(lutris_path)
         return result
 
     for name in source_bytes:
@@ -474,10 +490,15 @@ def verify(prefix_path, source, with_desktop=False, applications_dir=None):
         if with_desktop
         else {"status": "disabled"}
     )
+    # The Steam library bridge only matters when Steam is installed inside the
+    # prefix; a Heroic/Lutris prefix without Steam is not a failure.
+    steam_library_ok = (
+        not steam_state.get("steam_installed", True) or steam_state.get("config_present")
+    )
     ok = (
         info["vortex_installed"]
         and state["status"] == "unchanged"
-        and steam_state["config_present"]
+        and steam_library_ok
         and registry_state["status"] == "ok"
         and not info["running_vortex"]
         and (not with_desktop or desktop_state["status"] == "ok")

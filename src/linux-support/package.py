@@ -201,6 +201,11 @@ def detect_prefix_candidates(explicit=None, include_generic=True):
             candidates.extend(heroic.find_vortex_prefixes())
         except Exception:
             pass
+        try:
+            import lutris
+            candidates.extend(lutris.find_vortex_prefixes())
+        except Exception:
+            pass
     found = []
     seen = set()
     for candidate in candidates:
@@ -898,7 +903,7 @@ def _remove_log_files(directory, base):
     return removed
 
 
-def _remove_pending_nxm_files():
+def _remove_pending_nxm_files(prefix=None):
     """Remove OVLS pending NXM handoff files from Vortex userData dirs.
 
     These files are written by the NXM handler for the running-Vortex extension
@@ -918,25 +923,42 @@ def _remove_pending_nxm_files():
 
     def _collect_from_prefix(prefix_path):
         try:
-            users_dir = Path(prefix_path).expanduser() / pending_rel
+            base = Path(prefix_path).expanduser()
         except Exception:
             return
-        if not users_dir.is_dir() or users_dir.is_symlink():
-            return
-        try:
-            for user_dir in users_dir.iterdir():
-                if not user_dir.is_dir() or user_dir.is_symlink():
-                    continue
-                candidate = user_dir / "AppData" / "Roaming" / "Vortex" / pending_name
-                candidates.add(candidate)
-        except OSError:
-            return
+        users_dirs = [base / pending_rel]
+        direct = base / "drive_c" / "users"
+        if direct != users_dirs[0]:
+            users_dirs.append(direct)
+        for users_dir in users_dirs:
+            if not users_dir.is_dir() or users_dir.is_symlink():
+                continue
+            try:
+                for user_dir in users_dir.iterdir():
+                    if not user_dir.is_dir() or user_dir.is_symlink():
+                        continue
+                    candidate = user_dir / "AppData" / "Roaming" / "Vortex" / pending_name
+                    candidates.add(candidate)
+            except OSError:
+                continue
+
+    # The prefix being uninstalled, even if Lutris metadata is already gone.
+    if prefix:
+        _collect_from_prefix(prefix)
 
     # Best-effort Heroic discovery for custom winePrefix locations.
     try:
         import heroic as _heroic
-        for prefix in _heroic.find_vortex_prefixes():
-            _collect_from_prefix(prefix)
+        for heroic_prefix in _heroic.find_vortex_prefixes():
+            _collect_from_prefix(heroic_prefix)
+    except Exception:
+        pass
+
+    # Best-effort Lutris discovery for custom prefix locations.
+    try:
+        import lutris as _lutris
+        for lutris_prefix in _lutris.find_vortex_prefixes():
+            _collect_from_prefix(lutris_prefix)
     except Exception:
         pass
 
@@ -977,24 +999,28 @@ def _is_owned_watcher_file(name):
         return suffix == "tmp" or (suffix.isdigit() and 1 <= int(suffix) <= proton.LOG_BACKUP_COUNT)
     if name.startswith(".watcher-launch.log.") and name.endswith(".tmp"):
         return True
-    base = "refresh-heroic-discovery-"
-    if name.startswith("." + base) and name.endswith(".tmp"):
-        inner = name[len("." + base):-len(".tmp")]
-        return bool(inner)
-    if not name.startswith(base):
-        return False
-    rest = name[len(base):]
-    for suffix in (".log.tmp", ".log", ".lock"):
-        if rest.endswith(suffix):
-            return len(rest) > len(suffix)
+    for base in ("refresh-heroic-discovery-", "refresh-lutris-discovery-"):
+        if name.startswith("." + base) and name.endswith(".tmp"):
+            inner = name[len("." + base):-len(".tmp")]
+            if inner:
+                return True
+            continue
+        if not name.startswith(base):
+            continue
+        rest = name[len(base):]
+        for suffix in (".log.tmp", ".log", ".lock"):
+            if rest.endswith(suffix):
+                return len(rest) > len(suffix)
     return False
 
 
-def remove_user_logs():
+def remove_user_logs(prefix=None):
     """Delete OVLS launch/NXM logs and their rotations outside the code copy.
 
     ``launch.log`` lives in the state home and ``nxm.log`` in the data home.
     Only exact OVLS names are removed; anything else in those directories is kept.
+    ``prefix`` is the prefix being uninstalled, used to remove its pending NXM
+    handoff file even if launcher metadata is already gone.
     """
     removed = []
     state_dir = desktop.state_home() / APP_DIR
@@ -1002,7 +1028,7 @@ def remove_user_logs():
     removed += _remove_log_files(state_dir, "launch.log")
     removed += _remove_log_files(data_dir, "nxm.log")
     removed += _remove_log_files(data_dir, "nxm-direct.log")
-    # Heroic watcher: per-prefix logs/locks + temp leftovers (and watcher-launch.log).
+    # Heroic/Lutris watcher: per-prefix logs/locks + temp leftovers (and watcher-launch.log).
     if state_dir.is_dir():
         for entry in sorted(state_dir.iterdir(), key=lambda p: p.name):
             if not _is_owned_watcher_file(entry.name):
@@ -1013,7 +1039,7 @@ def remove_user_logs():
                     removed.append(str(entry))
                 except OSError:
                     pass
-    removed += _remove_pending_nxm_files()
+    removed += _remove_pending_nxm_files(prefix)
     for directory in (state_dir, data_dir):
         try:
             directory.rmdir()
@@ -1045,14 +1071,33 @@ def _backup_root(stamp):
     return str(backups_root() / stamp / "extension")
 
 
+def _baseline_still_needed(path):
+    """True when a baseline/pending file still holds data for later restores."""
+    path = Path(path)
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True  # unreadable: never delete blindly
+    if not isinstance(data, dict):
+        return True
+    if "entries" in data:
+        return bool(data.get("entries"))
+    if "items" in data:
+        return bool(data.get("items"))
+    return False
+
+
 def remove_backups(root=None):
     """Delete OVLS backup snapshots and baselines after reporting.
 
     Recognized OVLS-owned entries: snapshot directories named with the package
     stamp (``_stamp()``), Heroic integration snapshots (compact 14-digit stamp
-    containing a ``heroic/`` directory), and the Steam/Heroic baseline and
-    pending files. Unknown files in ``backups/`` are kept: they are not
-    OVLS-owned.
+    containing a ``heroic/`` directory), and the Steam/Heroic/Lutris baseline
+    and pending files. A baseline is removed only when nothing is left to
+    restore, so backups of other Vortex prefixes are kept. Unknown files in
+    ``backups/`` are kept: they are not OVLS-owned.
     """
     root = Path(root) if root is not None else backups_root()
     removed = []
@@ -1062,22 +1107,52 @@ def remove_backups(root=None):
         entries = list(root.iterdir())
     except OSError:
         return {"path": str(root), "removed": removed, "exists": root.exists()}
-    baseline_names = (
+    baseline_names = [
         steam_shortcuts.BASELINE_NAME,
         steam_shortcuts.PENDING_NAME,
         heroic_shortcuts.BASELINE_NAME,
-    )
+    ]
+    for module_name in ("lutris_hooks", "lutris_shortcuts"):
+        try:
+            module = __import__(module_name)
+        except Exception:
+            continue
+        baseline_names.append(module.BASELINE_NAME)
+    media_dir = root / "lutris-media"
+    yaml_dir = root / "lutris-yaml"
     for entry in entries:
         if entry.is_symlink():
             continue
         if entry.is_dir():
+            if entry == media_dir:
+                try:
+                    entry.rmdir()  # only when its restore copies are gone
+                    removed.append(str(entry))
+                except OSError:
+                    pass
+                continue
+            if entry == yaml_dir:
+                try:
+                    shutil.rmtree(entry)
+                    removed.append(str(entry))
+                except OSError:
+                    pass
+                continue
             hero = _HEROIC_BACKUP_STAMP_RE.match(entry.name) and (
                 entry / "heroic"
             ).is_dir()
             if not _BACKUP_STAMP_RE.match(entry.name) and not hero:
                 continue
-        if entry.is_file() and entry.name not in baseline_names:
-            continue
+        if entry.is_file():
+            if entry.name not in baseline_names:
+                continue
+            if entry.name == steam_shortcuts.PENDING_NAME:
+                # A pending restore is only useful while a Steam baseline exists.
+                baseline_file = root / steam_shortcuts.BASELINE_NAME
+                if _baseline_still_needed(entry) and _baseline_still_needed(baseline_file):
+                    continue
+            elif _baseline_still_needed(entry):
+                continue
         try:
             if entry.is_dir():
                 shutil.rmtree(entry)
@@ -1228,6 +1303,29 @@ def _is_heroic_vortex_prefix(prefix):
         return False
 
 
+def _is_lutris_vortex_prefix(prefix):
+    """True when prefix is a Lutris-managed Vortex prefix."""
+    if not prefix:
+        return False
+    try:
+        import lutris
+        return lutris.vortex_prefix_info(prefix) is not None
+    except Exception:
+        return False
+
+
+def _prefix_kind(prefix):
+    """Classify a Vortex prefix: 'heroic', 'lutris' or 'steam'."""
+    if _is_heroic_vortex_prefix(prefix):
+        return "heroic"
+    if prefix and steam_shortcuts.appid_from_prefix(prefix) is not None:
+        # A prefix with a Steam shortcut entry keeps the Steam integration.
+        return "steam"
+    if _is_lutris_vortex_prefix(prefix):
+        return "lutris"
+    return "steam"
+
+
 def _steam_cancel_result(target_prefix):
     """Operation cancelled before any component changed."""
     return {
@@ -1284,6 +1382,35 @@ def _heroic_cancel_result(target_prefix, reason="heroic_running_timeout"):
     }
 
 
+def _lutris_cancel_result(target_prefix, reason="lutris_running_timeout"):
+    """Operation cancelled before any Lutris-managed value changed."""
+    import lutris_wait
+
+    message = (
+        "Lutris was still open after "
+        f"{lutris_wait.LUTRIS_WAIT_SECONDS} seconds; "
+        "nothing was installed or changed."
+    )
+    if reason == "lutris_state_unknown":
+        message = (
+            "Lutris running state could not be determined safely; "
+            "nothing was installed or changed."
+        )
+    return {
+        "status": "cancelled",
+        "reason": reason,
+        "message": message,
+        "prefix": str(target_prefix) if target_prefix else None,
+        "prefix_kind": "lutris",
+        "copy": {"status": "skipped"},
+        "installation": {"status": "skipped", "extension": {"status": "skipped"}},
+        "nxm_handler": {"status": "skipped"},
+        "shortcuts": {"status": "skipped"},
+        "steam_shortcut": {"status": "skipped", "reason": "managed_by_lutris", "appid": None},
+        "heroic_shortcut": {"status": "skipped", "reason": "not_applicable", "app_name": None},
+    }
+
+
 def install(package_root=None, prefix=None, dry_run=False, update=False):
     package = Path(package_root).expanduser().resolve() if package_root else layout.ROOT
     root = app_root()
@@ -1302,9 +1429,11 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
     if target_prefix is None:
         raise ValueError(prefix_search_message(prefix))
 
-    heroic_prefix = _is_heroic_vortex_prefix(target_prefix)
+    prefix_kind = _prefix_kind(target_prefix)
+    heroic_prefix = prefix_kind == "heroic"
+    lutris_prefix = prefix_kind == "lutris"
     steam_managed = steam_shortcuts.appid_from_prefix(target_prefix) is not None
-    steam_wait = (not heroic_prefix) and steam_managed
+    steam_wait = prefix_kind == "steam" and steam_managed
     if not dry_run and steam_wait and not steam_shortcuts.wait_until_closed():
         return _steam_cancel_result(target_prefix)
     if not dry_run and heroic_prefix:
@@ -1314,6 +1443,14 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             return _heroic_cancel_result(target_prefix, reason=str(exc) or "heroic_state_unknown")
         if not heroic_closed:
             return _heroic_cancel_result(target_prefix)
+    if not dry_run and _is_lutris_vortex_prefix(target_prefix):
+        try:
+            import lutris_wait
+            lutris_closed = lutris_wait.wait_until_closed()
+        except RuntimeError as exc:
+            return _lutris_cancel_result(target_prefix, reason=str(exc) or "lutris_state_unknown")
+        if not lutris_closed:
+            return _lutris_cancel_result(target_prefix)
 
     stamp = _stamp()
     if same:
@@ -1367,6 +1504,9 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
                     "status": "attention_required", "reason": str(exc),
                     "app_name": None, "changed": False,
                 }
+        elif lutris_prefix:
+            steam_shortcut = {"status": "skipped", "reason": "managed_by_lutris", "appid": None}
+            heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
         else:
             try:
                 steam_shortcut = steam_shortcuts.integrate(
@@ -1386,7 +1526,7 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             "status": install_result.get("status", "ok"),
             "dry_run": True,
             "prefix": str(target_prefix),
-            "prefix_kind": "heroic" if heroic_prefix else "steam",
+            "prefix_kind": prefix_kind,
             "copy": copy_result,
             "installation": install_result,
             "nxm_handler": handler,
@@ -1452,6 +1592,9 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
                 "status": "attention_required", "reason": str(exc),
                 "app_name": None, "changed": False,
             }
+    elif lutris_prefix:
+        steam_shortcut = {"status": "skipped", "reason": "managed_by_lutris", "appid": None}
+        heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
     elif steam_managed:
         try:
             steam_shortcut = steam_shortcuts.integrate(
@@ -1477,10 +1620,29 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         )
     except Exception as exc:
         heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    lutris_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        lutris_discovery_snapshot = extension_installer.refresh_lutris_snapshot(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    lutris_prelaunch = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import lutris_hooks
+        lutris_prelaunch = lutris_hooks.install(prefix=str(target_prefix))
+    except Exception as exc:
+        lutris_prelaunch = {"status": "attention_required", "reason": str(exc)}
+    lutris_shortcut = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import lutris_shortcuts
+        lutris_shortcut = lutris_shortcuts.integrate(prefix=str(target_prefix))
+    except Exception as exc:
+        lutris_shortcut = {"status": "attention_required", "reason": str(exc)}
     return {
         "status": install_result.get("status", "ok"),
         "prefix": str(target_prefix),
-        "prefix_kind": "heroic" if heroic_prefix else "steam",
+        "prefix_kind": prefix_kind,
         "copy": copy_result,
         "installation": install_result,
         "nxm_handler": handler,
@@ -1488,6 +1650,9 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         "steam_shortcut": steam_shortcut,
         "heroic_shortcut": heroic_shortcut,
         "heroic_discovery_snapshot": heroic_discovery_snapshot,
+        "lutris_discovery_snapshot": lutris_discovery_snapshot,
+        "lutris_prelaunch": lutris_prelaunch,
+        "lutris_shortcut": lutris_shortcut,
     }
 
 
@@ -1495,12 +1660,13 @@ def verify(prefix=None):
     target_prefix = detect_prefix(prefix)
     copy_state = manifest_status()
     shortcut_state = shortcuts.status()
-    heroic_prefix = _is_heroic_vortex_prefix(target_prefix) if target_prefix else False
+    prefix_kind = _prefix_kind(target_prefix) if target_prefix else "steam"
+    heroic_prefix = prefix_kind == "heroic"
+    lutris_prefix = prefix_kind == "lutris"
     steam_managed = (
         steam_shortcuts.appid_from_prefix(target_prefix) is not None
         or load_steam_shortcut_appid() is not None
     ) if target_prefix else False
-    prefix_kind = "heroic" if heroic_prefix else "steam"
 
     if heroic_prefix:
         steam_shortcut_state = {"status": "skipped", "reason": "not_applicable", "appid": None}
@@ -1508,6 +1674,9 @@ def verify(prefix=None):
             heroic_shortcut_state = heroic_shortcuts.status(target_prefix)
         except Exception as exc:
             heroic_shortcut_state = {"status": "attention_required", "reason": str(exc), "app_name": None}
+    elif lutris_prefix:
+        steam_shortcut_state = {"status": "skipped", "reason": "managed_by_lutris", "appid": None}
+        heroic_shortcut_state = {"status": "skipped", "reason": "not_applicable", "app_name": None}
     elif steam_managed:
         try:
             steam_shortcut_state = steam_shortcuts.status(
@@ -1566,12 +1735,35 @@ def verify(prefix=None):
         )
     except Exception as exc:
         heroic_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    lutris_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        lutris_discovery_snapshot = extension_installer.refresh_lutris_snapshot(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    lutris_prelaunch = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import lutris_hooks
+        lutris_prelaunch = lutris_hooks.status(prefix=str(target_prefix))
+    except Exception as exc:
+        lutris_prelaunch = {"status": "attention_required", "reason": str(exc)}
+    lutris_shortcut = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import lutris_shortcuts
+        lutris_shortcut = lutris_shortcuts.status(prefix=str(target_prefix))
+    except Exception as exc:
+        lutris_shortcut = {"status": "attention_required", "reason": str(exc)}
 
-    relevant_shortcut_ok = (
-        heroic_shortcut_state["status"] != "attention_required"
-        if heroic_prefix
-        else steam_shortcut_state["status"] != "attention_required"
-    )
+    if heroic_prefix:
+        relevant_shortcut_ok = heroic_shortcut_state["status"] != "attention_required"
+    elif lutris_prefix:
+        relevant_shortcut_ok = (
+            lutris_prelaunch.get("status") != "attention_required"
+            and lutris_shortcut.get("status") != "attention_required"
+        )
+    else:
+        relevant_shortcut_ok = steam_shortcut_state["status"] != "attention_required"
     ok = (
         installed["status"] == "ok"
         and copy_state["status"] == "ok"
@@ -1590,6 +1782,9 @@ def verify(prefix=None):
         "nxm_handler": {"wrapper": str(wrapper), "autonomous": autonomous},
         "installation": installed,
         "heroic_discovery_snapshot": heroic_discovery_snapshot,
+        "lutris_discovery_snapshot": lutris_discovery_snapshot,
+        "lutris_prelaunch": lutris_prelaunch,
+        "lutris_shortcut": lutris_shortcut,
     }
 
 
@@ -1616,9 +1811,51 @@ def uninstall(prefix=None):
             ),
             "copy_kept": True,
         }
-    heroic_prefix = _is_heroic_vortex_prefix(target_prefix)
+    prefix_kind = _prefix_kind(target_prefix)
+    heroic_prefix = prefix_kind == "heroic"
+    lutris_prefix = prefix_kind == "lutris"
     steam_managed = steam_shortcuts.appid_from_prefix(target_prefix) is not None
-    prefix_kind = "heroic" if heroic_prefix else "steam"
+    # Wait for Lutris whenever its entry may be restored (the restore below
+    # runs for any Lutris-managed prefix, even when Steam owns the shortcut).
+    if _is_lutris_vortex_prefix(target_prefix):
+        try:
+            import lutris_wait
+            lutris_closed = lutris_wait.wait_until_closed()
+            wait_reason = "lutris_running"
+        except RuntimeError as exc:
+            lutris_closed = False
+            wait_reason = str(exc) or "lutris_state_unknown"
+        if not lutris_closed:
+            if wait_reason == "lutris_state_unknown":
+                message = (
+                    "Lutris running state could not be determined safely; "
+                    "nothing was removed. Resolve the issue and try uninstall again."
+                )
+            else:
+                message = (
+                    "Uninstallation failed: Lutris is still running. "
+                    "Please close Lutris to complete OVLS removal."
+                )
+            return {
+                "status": "blocked",
+                "reason": wait_reason,
+                "message": message,
+                "prefix": str(target_prefix),
+                "prefix_kind": prefix_kind,
+                "copy_kept": True,
+            }
+    lutris_prelaunch_restore = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import lutris_hooks
+        lutris_prelaunch_restore = lutris_hooks.restore(prefix=str(target_prefix))
+    except Exception as exc:
+        lutris_prelaunch_restore = {"status": "attention_required", "reason": str(exc)}
+    lutris_shortcut_restore = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import lutris_shortcuts
+        lutris_shortcut_restore = lutris_shortcuts.restore(prefix=str(target_prefix))
+    except Exception as exc:
+        lutris_shortcut_restore = {"status": "attention_required", "reason": str(exc)}
     if heroic_prefix:
         steam_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
         try:
@@ -1632,6 +1869,10 @@ def uninstall(prefix=None):
                 "status": "attention_required", "reason": f"restore_error: {exc}",
                 "restored": [], "unrestored": [{"element": "heroic_integration", "reason": str(exc)}],
             }
+    elif lutris_prefix:
+        # Lutris owns the library entry; nothing to restore.
+        steam_restore = {"status": "skipped", "reason": "managed_by_lutris", "restored": [], "unrestored": []}
+        heroic_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
     else:
         if not steam_managed:
             steam_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
@@ -1660,8 +1901,29 @@ def uninstall(prefix=None):
     unrestored = list(steam_restore.get("unrestored") or [])
     unrestored.extend(heroic_restore.get("unrestored") or [])
 
-    active_restore = heroic_restore if heroic_prefix else steam_restore
-    active_label = "Heroic" if heroic_prefix else "Steam"
+    lutris_restore_problem = None
+    if lutris_prefix:
+        for label, lutris_restore in (
+            ("lutris_prelaunch_restore", lutris_prelaunch_restore),
+            ("lutris_shortcut_restore", lutris_shortcut_restore),
+        ):
+            if lutris_restore.get("status") == "attention_required":
+                lutris_restore_problem = lutris_restore.get("reason") or "restore_failed"
+                unrestored.append({"element": label, "reason": lutris_restore_problem})
+
+    if heroic_prefix:
+        active_restore = heroic_restore
+        active_label = "Heroic"
+    elif lutris_prefix:
+        active_restore = (
+            {"status": "attention_required", "reason": lutris_restore_problem}
+            if lutris_restore_problem
+            else {"status": "ok", "reason": None}
+        )
+        active_label = "Lutris"
+    else:
+        active_restore = steam_restore
+        active_label = "Steam"
     if active_restore.get("status") == "attention_required":
         reason = active_restore.get("reason") or "restore_failed"
         if reason == "heroic_running_timeout":
@@ -1706,6 +1968,8 @@ def uninstall(prefix=None):
         "steam_restore": steam_restore,
         "steam_restore_message": steam_message,
         "heroic_restore": heroic_restore,
+        "lutris_prelaunch_restore": lutris_prelaunch_restore,
+        "lutris_shortcut_restore": lutris_shortcut_restore,
         "unrestored": unrestored,
     }
     try:
@@ -1722,7 +1986,7 @@ def uninstall(prefix=None):
         installation=installed,
         shortcuts=shortcuts.remove(),
         copy=remove_copy(),
-        logs=remove_user_logs(),
+        logs=remove_user_logs(target_prefix),
     )
     remove_config()
     result["cleanup"] = {

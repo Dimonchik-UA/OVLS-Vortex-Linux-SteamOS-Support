@@ -12,7 +12,7 @@ To contribute to OVLS, you will need:
 - **Proton-GE** (preferring "latest") and **DW-Proton Latest** for testing; **Proton 11.0** as fallback (Proton 11.0, Hotfix, Experimental showed window issues in testing; DW-Proton Latest and Proton-GE Latest worked normally)
 - **kdialog** or **zenity** (for graphical dialogs; CLI works without either)
 - **Git** — for version control of the project repository
-- **Node.js 26.13.1** — pinned by CI (`actions/setup-node@v7`); required by the Extension staging harness tests
+- **Node.js 26.13.1** — pinned by CI (`actions/setup-node@v7`); required by the Extension harness tests
 - **desktop-file-utils** — installed by CI (`apt-get install -y -qq desktop-file-utils`); required by `tests/package/test_build_package.py::test_desktop_launcher_is_valid`
 
 ## Project Structure

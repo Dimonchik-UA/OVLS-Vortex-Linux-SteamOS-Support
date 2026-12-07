@@ -32,6 +32,7 @@ import installer  # noqa: E402
 SOURCE = PROJECT / "src" / "extension"
 HARNESS = HERE / "staging_fix_harness.js"
 HEROIC_HARNESS = HERE / "heroic_discovery_harness.js"
+LUTRIS_HARNESS = HERE / "lutris_discovery_harness.js"
 
 
 def _find_node():
@@ -789,6 +790,18 @@ class HeroicDiscoveryHarnessTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
         self.assertIn("HEROIC_DISCOVERY_HARNESS_OK", result.stdout)
+
+
+class LutrisDiscoveryHarnessTest(unittest.TestCase):
+    def test_extension_lutris_discovery_harness(self):
+        node = _find_node()
+        if node is None:
+            self.skipTest("node is not available")
+        result = subprocess.run(
+            [node, str(LUTRIS_HARNESS)], capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+        self.assertIn("LUTRIS_DISCOVERY_HARNESS_OK", result.stdout)
 
 
 

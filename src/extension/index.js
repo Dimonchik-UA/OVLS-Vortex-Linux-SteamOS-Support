@@ -10,6 +10,13 @@ try {
   heroicDiscovery = null;
 }
 
+let lutrisDiscovery = null;
+try {
+  lutrisDiscovery = require('./lutrisDiscovery');
+} catch (e) {
+  lutrisDiscovery = null;
+}
+
 const POLL_INTERVAL_MS = 2000;
 
 // Vortex reports "Mods can't be deployed." as the test-runner notification of
@@ -412,38 +419,42 @@ let heroicDiscoveryWatching = false;
 let heroicDiscoveryRetryTimer = null;
 let heroicDiscoveryPollTimer = null;
 let lastHeroicDiscoveryFingerprint = null;
-let lastHeroicConflictKey = null;
 
 const HEROIC_DISCOVERY_POLL_MS = 60000;
-
-const HEROIC_CONFLICT_NOTIFICATION_ID = 'ovls-heroic-conflict';
+const LUTRIS_DISCOVERY_POLL_MS = 60000;
 
 // Reuses the staging-fix notification machinery (sendNotification with a
 // stable id + dismissNotification when the condition no longer applies +
-// listNotifications to avoid duplicates). One notification for all current
-// conflicts; it disappears once the snapshot no longer reports any.
-function maybeNotifyHeroicConflicts(context, conflicts) {
+// listNotifications to avoid duplicates). One notification per launcher for
+// all current conflicts; it disappears once the snapshot no longer reports any.
+const DISCOVERY_CONFLICT_NOTIFICATIONS = {
+  heroic: { label: 'Heroic', idField: 'heroicId', notificationId: 'ovls-heroic-conflict', lastKey: null },
+  lutris: { label: 'Lutris', idField: 'lutrisId', notificationId: 'ovls-lutris-conflict', lastKey: null },
+};
+
+function maybeNotifyDiscoveryConflicts(context, conflicts, kind) {
+  const cfg = DISCOVERY_CONFLICT_NOTIFICATIONS[kind] || DISCOVERY_CONFLICT_NOTIFICATIONS.heroic;
   const api = context && context.api;
   if (!api) return;
   const shown = listNotifications(api.getState()).some(function (notification) {
-    return notification && notification.id === HEROIC_CONFLICT_NOTIFICATION_ID;
+    return notification && notification.id === cfg.notificationId;
   });
 
   if (!conflicts || conflicts.length === 0) {
-    lastHeroicConflictKey = null;
+    cfg.lastKey = null;
     if (shown) {
-      try { api.dismissNotification(HEROIC_CONFLICT_NOTIFICATION_ID); } catch (error) {}
+      try { api.dismissNotification(cfg.notificationId); } catch (error) {}
     }
     return;
   }
 
   const key = conflicts.map(function (c) {
-    return String(c.runner) + '|' + String(c.heroicId);
+    return String(c.runner || c.service || '') + '|' + String(c[cfg.idField] || '');
   }).sort().join(';');
   // Suppress identical repeat notifications across retries/restarts of the
   // same snapshot content.
-  if (key === lastHeroicConflictKey && shown) return;
-  lastHeroicConflictKey = key;
+  if (key === cfg.lastKey && shown) return;
+  cfg.lastKey = key;
 
   if (typeof api.sendNotification !== 'function') return;
   const names = conflicts.map(function (c) { return String(c.title); });
@@ -452,19 +463,23 @@ function maybeNotifyHeroicConflicts(context, conflicts) {
     : names.join(', ');
   try {
     api.sendNotification({
-      id: HEROIC_CONFLICT_NOTIFICATION_ID,
+      id: cfg.notificationId,
       type: 'warning',
-      title: 'OVLS: Heroic install conflict',
+      title: 'OVLS: ' + cfg.label + ' install conflict',
       message:
-        'Heroic reports conflicting installations for: ' + displayNames +
+        cfg.label + ' reports conflicting installations for: ' + displayNames +
         '. Native and Flatpak installs were found. ' +
         'OVLS skipped this game to avoid picking the wrong path. ' +
-        'Please check the game installations in Heroic and resolve the conflict.',
+        'Please check the game installations in ' + cfg.label + ' and resolve the conflict.',
     });
-    log(context, 'info', 'heroic conflict notification shown: ' + key);
+    log(context, 'info', cfg.label.toLowerCase() + ' conflict notification shown: ' + key);
   } catch (error) {
-    log(context, 'warn', 'could not show heroic conflict notification: ' + String(error));
+    log(context, 'warn', 'could not show ' + cfg.label.toLowerCase() + ' conflict notification: ' + String(error));
   }
+}
+
+function maybeNotifyHeroicConflicts(context, conflicts) {
+  maybeNotifyDiscoveryConflicts(context, conflicts, 'heroic');
 }
 
 function hasTransientNoMatch(result) {
@@ -537,7 +552,7 @@ function tryApplyHeroicDiscovery(context, options) {
             heroicDiscoveryApplied = true;
             if (fingerprintKey) lastHeroicDiscoveryFingerprint = fingerprintKey;
             stopHeroicDiscoveryRetryTimer();
-            log(context, 'info', 'heroic discovery retry limit reached (30x2s); periodic poll remains active');
+            log(context, 'info', 'heroic discovery retry limit reached (30x2s); retries stop until the snapshot changes');
             return;
           }
           retries += 1;
@@ -575,6 +590,103 @@ function ensureHeroicDiscoveryPolling(context) {
 function applyHeroicDiscoveryOnce(context) {
   tryApplyHeroicDiscovery(context);
   ensureHeroicDiscoveryPolling(context);
+}
+
+let lutrisDiscoveryApplied = false;
+let lutrisDiscoveryWatching = false;
+let lutrisDiscoveryRetryTimer = null;
+let lutrisDiscoveryPollTimer = null;
+let lastLutrisDiscoveryFingerprint = null;
+
+function stopLutrisDiscoveryRetryTimer() {
+  if (lutrisDiscoveryRetryTimer !== null) {
+    clearInterval(lutrisDiscoveryRetryTimer);
+    lutrisDiscoveryRetryTimer = null;
+  }
+}
+
+function tryApplyLutrisDiscovery(context, options) {
+  const opts = options || {};
+  if (!lutrisDiscovery || typeof lutrisDiscovery.applySnapshot !== 'function') return;
+
+  // Force is used by the retry loop/state watcher while discovery is still
+  // incomplete. Once finalized, replaying the same snapshot is a no-op.
+  if (lutrisDiscoveryApplied && opts.force) return;
+
+  const fpInfo = (typeof lutrisDiscovery.snapshotFingerprint === 'function')
+    ? lutrisDiscovery.snapshotFingerprint(opts.snapshotDir || __dirname, opts.fsApi)
+    : null;
+  const fingerprint = fpInfo && fpInfo.fingerprint ? fpInfo.fingerprint : null;
+  const fingerprintKey = fingerprint || (fpInfo && fpInfo.reason ? `__${fpInfo.reason}__` : null);
+  const changed = !!(opts.force || (fingerprintKey && fingerprintKey !== lastLutrisDiscoveryFingerprint));
+  if (!changed && lutrisDiscoveryApplied) {
+    return;
+  }
+
+  try {
+    const result = lutrisDiscovery.applySnapshot(context, opts);
+    maybeNotifyDiscoveryConflicts(context, result && result.conflicts, 'lutris');
+    if (shouldRetryDiscovery(result)) {
+      // Snapshot was read but game discovery is incomplete; allow future
+      // retries/polls to re-apply even if the fingerprint stays the same.
+      lutrisDiscoveryApplied = false;
+      if (!lutrisDiscoveryWatching) {
+        lutrisDiscoveryWatching = true;
+        if (context.api && typeof context.api.onStateChange === 'function') {
+          context.api.onStateChange(['session', 'gameMode', 'known'], function () {
+            tryApplyLutrisDiscovery(context, { force: true });
+          });
+        }
+        let retries = 0;
+        stopLutrisDiscoveryRetryTimer();
+        lutrisDiscoveryRetryTimer = setInterval(function () {
+          if (lutrisDiscoveryApplied) {
+            stopLutrisDiscoveryRetryTimer();
+            return;
+          }
+          if (retries >= 30) {
+            lutrisDiscoveryApplied = true;
+            if (fingerprintKey) lastLutrisDiscoveryFingerprint = fingerprintKey;
+            stopLutrisDiscoveryRetryTimer();
+            log(context, 'info', 'lutris discovery retry limit reached (30x2s); retries stop until the snapshot changes');
+            return;
+          }
+          retries += 1;
+          tryApplyLutrisDiscovery(context, { force: true });
+        }, 2000);
+      }
+      return;
+    }
+
+    if (finalizeDiscoveryResult(result)) {
+      lutrisDiscoveryApplied = true;
+      if (fingerprintKey) lastLutrisDiscoveryFingerprint = fingerprintKey;
+      stopLutrisDiscoveryRetryTimer();
+    }
+  } catch (error) {
+    log(context, 'warn', 'lutris discovery apply failed: ' + String(error));
+  }
+}
+
+function ensureLutrisDiscoveryPolling(context) {
+  if (!lutrisDiscovery || typeof lutrisDiscovery.applySnapshot !== 'function') return;
+  if (lutrisDiscoveryPollTimer !== null) return;
+  lutrisDiscoveryPollTimer = setInterval(function () {
+    try {
+      tryApplyLutrisDiscovery(context);
+    } catch (error) {
+      log(context, 'warn', 'lutris discovery poll failed: ' + String(error));
+    }
+  }, LUTRIS_DISCOVERY_POLL_MS);
+  // Do not keep the Node/Vortex process alive only because of the poll.
+  if (lutrisDiscoveryPollTimer && typeof lutrisDiscoveryPollTimer.unref === 'function') {
+    lutrisDiscoveryPollTimer.unref();
+  }
+}
+
+function applyLutrisDiscoveryOnce(context) {
+  tryApplyLutrisDiscovery(context);
+  ensureLutrisDiscoveryPolling(context);
 }
 
 function pendingNxmPath(context) {
@@ -654,6 +766,14 @@ function init(context) {
     setTimeout(runHeroic, 5000);
   }
 
+  // Lutris discovery snapshot: same flow, independent state.
+  const runLutris = function () { applyLutrisDiscoveryOnce(context); };
+  if (typeof context.once === 'function') {
+    context.once(runLutris);
+  } else {
+    setTimeout(runLutris, 5000);
+  }
+
   return true;
 }
 
@@ -690,9 +810,31 @@ init.resetHeroicDiscoveryState = function () {
     clearInterval(heroicDiscoveryPollTimer);
     heroicDiscoveryPollTimer = null;
   }
-  lastHeroicConflictKey = null;
+  DISCOVERY_CONFLICT_NOTIFICATIONS.heroic.lastKey = null;
   if (heroicDiscovery && typeof heroicDiscovery.resetLogState === 'function') {
     heroicDiscovery.resetLogState();
+  }
+};
+// Lutris discovery internals: exposed for the node test harness only.
+init.lutrisDiscovery = lutrisDiscovery;
+init.applyLutrisDiscoveryOnce = applyLutrisDiscoveryOnce;
+init.tryApplyLutrisDiscovery = tryApplyLutrisDiscovery;
+init.ensureLutrisDiscoveryPolling = ensureLutrisDiscoveryPolling;
+init.resetLutrisDiscoveryState = function () {
+  lutrisDiscoveryApplied = false;
+  lutrisDiscoveryWatching = false;
+  lastLutrisDiscoveryFingerprint = null;
+  if (lutrisDiscoveryRetryTimer !== null) {
+    clearInterval(lutrisDiscoveryRetryTimer);
+    lutrisDiscoveryRetryTimer = null;
+  }
+  if (lutrisDiscoveryPollTimer !== null) {
+    clearInterval(lutrisDiscoveryPollTimer);
+    lutrisDiscoveryPollTimer = null;
+  }
+  DISCOVERY_CONFLICT_NOTIFICATIONS.lutris.lastKey = null;
+  if (lutrisDiscovery && typeof lutrisDiscovery.resetLogState === 'function') {
+    lutrisDiscovery.resetLogState();
   }
 };
 module.exports = init;

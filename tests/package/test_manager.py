@@ -328,6 +328,32 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(package.config_path().read_bytes(), before)
         self.assertIn(str(self.other), package.config_path().read_text(encoding="utf-8"))
 
+    def test_uninstall_warns_after_confirmation(self):
+        events = []
+
+        def confirm(*_args, **_kwargs):
+            events.append("confirm")
+            return True
+
+        self.confirm.side_effect = confirm
+        result = {
+            "status": "ok",
+            "prefix": str(self.prefix),
+            "installation": {},
+            "shortcuts": {},
+            "copy": {},
+        }
+        with mock.patch.object(
+            manager.setup_ui, "warn_steam_running", side_effect=lambda *_: events.append("steam")
+        ), mock.patch.object(
+            manager.setup_ui, "warn_heroic_running", side_effect=lambda *_: events.append("heroic")
+        ), mock.patch.object(
+            manager.setup_ui, "warn_lutris_running", side_effect=lambda *_: events.append("lutris")
+        ), mock.patch.object(manager.package, "uninstall", return_value=result):
+            manager.action_uninstall()
+
+        self.assertEqual(events, ["confirm", "steam", "heroic", "lutris"])
+
     def test_uninstall_blocked_keeps_everything(self):
         result = {"status": "blocked", "message": "prefix not found; kept"}
         with mock.patch.object(manager.package, "uninstall", return_value=result):

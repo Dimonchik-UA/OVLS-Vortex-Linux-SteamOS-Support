@@ -53,16 +53,16 @@ def _prefix_digest(prefix):
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
 
 
-def log_path(prefix):
+def log_path(prefix, name="heroic"):
     """Return the bounded log path for the given prefix."""
     digest = _prefix_digest(prefix)
-    return desktop.state_home() / "ovls" / f"refresh-heroic-discovery-{digest}.log"
+    return desktop.state_home() / "ovls" / f"refresh-{name}-discovery-{digest}.log"
 
 
-def lock_path(prefix):
+def lock_path(prefix, name="heroic"):
     """Return the single-instance lock path for the given prefix."""
     digest = _prefix_digest(prefix)
-    return desktop.state_home() / "ovls" / f"refresh-heroic-discovery-{digest}.lock"
+    return desktop.state_home() / "ovls" / f"refresh-{name}-discovery-{digest}.lock"
 
 
 def _rotate_if_needed(path, max_bytes=LOG_MAX_BYTES, keep_bytes=LOG_KEEP_BYTES):
@@ -83,9 +83,9 @@ def _rotate_if_needed(path, max_bytes=LOG_MAX_BYTES, keep_bytes=LOG_KEEP_BYTES):
         pass
 
 
-def log(prefix, message):
+def log(prefix, message, name="heroic"):
     """Append one line to the watcher log; never raises."""
-    path = log_path(prefix)
+    path = log_path(prefix, name=name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         _rotate_if_needed(path)
@@ -118,13 +118,13 @@ def _pid_alive(pid):
     return True
 
 
-def acquire_lock(prefix):
+def acquire_lock(prefix, name="heroic"):
     """Acquire the single-instance lock for ``prefix``.
 
     Returns the lock path on success, or None when another live watcher owns
     it. Uses atomic O_EXCL creation; stale locks (dead PID) are reclaimed.
     """
-    path = lock_path(prefix)
+    path = lock_path(prefix, name=name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -217,15 +217,20 @@ def watch(
     max_iterations=None,
     max_missing_checks=MISSING_VORTEX_CHECKS_DEFAULT,
     startup_grace_missing_checks=STARTUP_GRACE_MISSING_CHECKS,
+    refresh_func=None,
+    name="heroic",
 ):
     """Watch ``prefix`` until Vortex exits or the process is interrupted.
 
-    Refreshes the managed snapshot every ``interval`` seconds. The watcher
-    exits after ``max_missing_checks`` consecutive checks where the target
-    Vortex process is not running once it has been seen running. Before the
-    first seen Vortex process, ``startup_grace_missing_checks`` allows Heroic
-    hook launches to start the watcher before Vortex appears. ``max_iterations``
-    is an absolute cap for tests and controlled runs.
+    Refreshes the managed snapshot every ``interval`` seconds. ``refresh_func``
+    replaces the default Heroic snapshot refresh (used by the Lutris watcher);
+    ``name`` selects the log/lock namespace. Defaults keep the Heroic behavior
+    unchanged. The watcher exits after ``max_missing_checks`` consecutive
+    checks where the target Vortex process is not running once it has been
+    seen running. Before the first seen Vortex process,
+    ``startup_grace_missing_checks`` allows hook launches to start the watcher
+    before Vortex appears. ``max_iterations`` is an absolute cap for tests and
+    controlled runs.
 
     Returns a summary dict. Never raises for expected runtime errors.
     """
@@ -233,9 +238,17 @@ def watch(
     _STOP = False
     _install_signal_handlers()
 
-    lock = acquire_lock(prefix)
+    def _log(message):
+        log(prefix, message, name=name)
+
+    def _refresh_once():
+        if refresh_func is not None:
+            return refresh_func(prefix)
+        return refresh(prefix, home=home)
+
+    lock = acquire_lock(prefix, name=name)
     if lock is None:
-        existing = _read_pid(lock_path(prefix))
+        existing = _read_pid(lock_path(prefix, name=name))
         if existing is not None and _pid_alive(existing):
             status = "already_running"
             msg = "already running (lock held)"
@@ -245,16 +258,16 @@ def watch(
         state = {
             "status": status,
             "prefix": str(prefix),
-            "lock": str(lock_path(prefix)),
-            "log": str(log_path(prefix)),
+            "lock": str(lock_path(prefix, name=name)),
+            "log": str(log_path(prefix, name=name)),
         }
         try:
-            log(prefix, msg)
+            _log(msg)
         except Exception:
             pass
         return state
 
-    log(prefix, f"watcher started pid={os.getpid()}")
+    _log(f"watcher started pid={os.getpid()}")
     iterations = 0
     written = 0
     unchanged = 0
@@ -264,20 +277,20 @@ def watch(
     try:
         while not _STOP:
             try:
-                status = refresh(prefix, home=home)
+                status = _refresh_once()
             except Exception as exc:  # pragma: no cover - defensive
                 status = {"status": "error", "reason": str(exc)}
             state = status.get("status")
             if state == "written":
                 written += 1
-                log(prefix, "snapshot written")
+                _log("snapshot written")
             elif state == "unchanged":
                 unchanged += 1
             elif state in ("not_installed", "unresolved"):
-                log(prefix, f"snapshot skipped: {state}")
+                _log(f"snapshot skipped: {state}")
             else:
                 errors += 1
-                log(prefix, f"snapshot error: {status.get('reason', state)}")
+                _log(f"snapshot error: {status.get('reason', state)}")
 
             iterations += 1
             if vortex_running(prefix):
@@ -288,13 +301,13 @@ def watch(
                 threshold = max(1, int(max_missing_checks))
                 if not seen_running:
                     threshold = max(threshold, max(1, int(startup_grace_missing_checks)))
-                log(prefix, f"target vortex not running ({missing_checks}/{threshold})")
+                _log(f"target vortex not running ({missing_checks}/{threshold})")
                 if missing_checks >= threshold:
-                    log(prefix, "vortex missing threshold reached; watcher exiting")
+                    _log("vortex missing threshold reached; watcher exiting")
                     break
 
             if max_iterations is not None and iterations >= max_iterations:
-                log(prefix, "iteration cap reached; watcher exiting")
+                _log("iteration cap reached; watcher exiting")
                 break
 
             deadline = time.monotonic() + max(1, int(interval))
@@ -302,7 +315,7 @@ def watch(
                 time.sleep(0.25)
     finally:
         release_lock(lock)
-        log(prefix, f"watcher stopped iterations={iterations}")
+        _log(f"watcher stopped iterations={iterations}")
 
     return {
         "status": "stopped",
@@ -312,17 +325,17 @@ def watch(
         "unchanged": unchanged,
         "errors": errors,
         "missing_checks": missing_checks,
-        "log": str(log_path(prefix)),
+        "log": str(log_path(prefix, name=name)),
     }
 
 
-def status(prefix):
+def status(prefix, name="heroic"):
     """Return the watcher state for ``prefix`` without touching anything."""
-    path = lock_path(prefix)
+    path = lock_path(prefix, name=name)
     pid = _read_pid(path)
     return {
         "status": "running" if pid is not None and _pid_alive(pid) else "stopped",
         "prefix": str(prefix),
         "pid": pid,
-        "log": str(log_path(prefix)),
+        "log": str(log_path(prefix, name=name)),
     }

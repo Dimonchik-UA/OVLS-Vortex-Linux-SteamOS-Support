@@ -973,6 +973,7 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
             return result
 
     any_changed = False
+    restored_keys = []
 
     for key, bentry in entries.items():
         desired_art = _desired_art_urls(bentry.get("config_dir"), install=False)
@@ -1121,6 +1122,7 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
 
         result["restored"].extend([{"app_name": app_name, "field": f} for f, _, _ in changes])
         any_changed = True
+        restored_keys.append(key)
 
         # beforeLaunchScriptPath is now handled by the same managed-fields
         # flow (field "beforeLaunchScriptPath" via GamesConfig); no extra block.
@@ -1148,6 +1150,19 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
             for bentry in entries.values():
                 if isinstance(bentry, dict) and bentry.get("config_dir"):
                     _remove_owned_art_dir(bentry["config_dir"])
+
+    if not dry_run and restored_keys:
+        # Drop restored entries after the cleanup above (it reads the baseline
+        # to find the Flatpak override and artwork dirs of those entries).
+        for key in restored_keys:
+            entries.pop(key, None)
+        try:
+            if entries:
+                _save_baseline(baseline)
+            else:
+                baseline_path().unlink()
+        except OSError:
+            pass
     return result
 
 
@@ -1155,11 +1170,13 @@ def _remove_refresher_if_unused():
     """Delete the refresher script when no GamesConfig entry references it."""
     script = str(refresher_script_path())
     baseline, err = _load_baseline()
-    if err or not isinstance(baseline, dict):
+    if err:
         return False
-    entries = baseline.get("entries")
+    # Restored entries are removed from the baseline; an absent file means
+    # nothing is left to protect.
+    entries = (baseline or {}).get("entries") if isinstance(baseline, dict) else {}
     if not isinstance(entries, dict):
-        return False
+        entries = {}
     for bentry in entries.values():
         if not isinstance(bentry, dict):
             continue
@@ -1176,9 +1193,9 @@ def _remove_refresher_if_unused():
 def _remove_flatpak_override_if_unused():
     """Remove the narrow Flatpak filesystem override after restore/uninstall."""
     baseline, err = _load_baseline()
-    if err or not isinstance(baseline, dict):
+    if err:
         return
-    entries = baseline.get("entries")
+    entries = (baseline or {}).get("entries") if isinstance(baseline, dict) else {}
     if not isinstance(entries, dict):
         return
     for bentry in entries.values():

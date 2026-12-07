@@ -46,19 +46,34 @@ def _zenity(tool):
     return os.path.basename(tool).startswith("zenity")
 
 
-def _prefix_display_label(candidate, steam_root=None):
-    label = package.steam.prefix_display_label(candidate, steam_root)
+def _is_lutris_vortex_prefix(prefix):
+    return package._is_lutris_vortex_prefix(prefix)
+
+
+def _lutris_runner_label(prefix):
     try:
-        import heroic
-        info = heroic.vortex_prefix_info(candidate)
+        import lutris as _lutris
+        return _lutris.runner_display_name(prefix)
     except Exception:
-        info = None
-    if not info:
-        return label
-    runners = info.get("runners") or []
-    runner = runners[0] if runners else "Wine/Proton"
-    location = package.steam.prefix_location(candidate, steam_root)
-    return f"Heroic ({runner}) — {location}"
+        return "Wine/Proton"
+
+
+def _prefix_display_label(candidate, steam_root=None):
+    kind = package._prefix_kind(candidate)
+    if kind == "heroic":
+        try:
+            import heroic
+            info = heroic.vortex_prefix_info(candidate)
+        except Exception:
+            info = None
+        runners = (info or {}).get("runners") or []
+        runner = runners[0] if runners else "Wine/Proton"
+        location = package.steam.prefix_location(candidate, steam_root)
+        return f"Heroic ({runner}) — {location}"
+    if kind == "lutris":
+        location = package.steam.prefix_location(candidate, steam_root)
+        return f"Lutris ({_lutris_runner_label(candidate)}) - {location}"
+    return package.steam.prefix_display_label(candidate, steam_root)
 
 
 def choose_prefix(candidates, steam_root=None):
@@ -280,6 +295,8 @@ def _is_heroic_vortex_prefix(prefix):
 def warn_steam_running(prefix=None):
     if prefix and _is_heroic_vortex_prefix(prefix):
         return
+    if prefix and _is_lutris_vortex_prefix(prefix):
+        return
     if prefix and steam_shortcuts.appid_from_prefix(prefix) is None:
         return
     if steam_shortcuts._steam_running():
@@ -304,6 +321,21 @@ def warn_heroic_running(prefix=None):
         )
 
 
+def warn_lutris_running(prefix=None):
+    if prefix and not _is_lutris_vortex_prefix(prefix):
+        return
+    try:
+        import lutris_wait
+        running = lutris_wait.lutris_running()
+    except Exception:
+        running = False
+    if running:
+        launcher.show_info(
+            "Lutris is running. Close it to continue.\n"
+            "OVLS will wait up to five minutes before changing Lutris entry settings."
+        )
+
+
 def action_install():
     prefix = _require_prefix(save=False)
     if not prefix:
@@ -317,6 +349,7 @@ def action_install():
         return
     warn_steam_running(prefix)
     warn_heroic_running(prefix)
+    warn_lutris_running(prefix)
     update = _installed()
     try:
         result = package.install(prefix=str(prefix), update=update)
@@ -342,6 +375,7 @@ def action_install():
     steam = result.get("steam_shortcut") or {}
     artwork = steam.get("artwork") or {}
     heroic_prefix = result.get("prefix_kind") == "heroic" or _is_heroic_vortex_prefix(prefix)
+    lutris_prefix = result.get("prefix_kind") == "lutris" or _is_lutris_vortex_prefix(prefix)
     lines = [
         heading,
         "",
@@ -353,6 +387,8 @@ def action_install():
     ]
     if heroic_prefix:
         lines.append(f"Heroic shortcut: {heroic_shortcut.get('status', 'unknown')}")
+    elif lutris_prefix:
+        lines.append(f"Lutris shortcut: {(result.get('lutris_shortcut') or {}).get('status', 'unknown')}")
     else:
         lines.append(f"Steam shortcut: {steam.get('status', 'unknown')}")
         lines.append(f"Steam artwork: {artwork.get('status', 'unknown')}")
@@ -362,7 +398,7 @@ def action_install():
         reason = heroic_shortcut.get("reason")
         if reason and reason not in benign_reasons:
             notes.append(f"Heroic shortcut: {reason}")
-    else:
+    elif not lutris_prefix:
         steam_reason = steam.get("reason")
         if steam_reason and steam_reason not in benign_reasons:
             notes.append(f"Steam shortcut: {steam_reason}")
@@ -379,9 +415,9 @@ def action_install():
             filtered_notes.append(n)
             seen.add(n)
     if filtered_notes:
-        lines.extend(["", *filtered_notes])
+        lines.extend(filtered_notes)
     text = "\n".join(lines)
-    steam_ok = (steam.get("status") not in ("attention_required", "skipped")) or heroic_prefix
+    steam_ok = (steam.get("status") not in ("attention_required", "skipped")) or heroic_prefix or lutris_prefix
     steam_artwork_ok = True
     heroic_ok = (heroic_shortcut.get("status") != "attention_required") or (not heroic_prefix)
     if (
@@ -408,6 +444,7 @@ def action_verify():
         return
     ok = result["status"] == "ok"
     heroic_prefix = result.get("prefix_kind") == "heroic" or _is_heroic_vortex_prefix(prefix)
+    lutris_prefix = result.get("prefix_kind") == "lutris" or _is_lutris_vortex_prefix(prefix)
     proton_label = steam.proton_display_name(steam.selected_proton_name(prefix))
     if heroic_prefix:
         try:
@@ -418,6 +455,8 @@ def action_verify():
                 proton_label = runners[0]
         except Exception:
             pass
+    elif lutris_prefix:
+        proton_label = _lutris_runner_label(prefix)
     lines = [
         "Verification completed: " + ("OK" if ok else "needs attention"),
         "",
@@ -429,6 +468,9 @@ def action_verify():
     ]
     if heroic_prefix:
         lines.append(f"Heroic shortcut: {(result.get('heroic_shortcut') or {}).get('status', 'unknown')}")
+    elif lutris_prefix:
+        lines.append(f"Lutris shortcut: {(result.get('lutris_shortcut') or {}).get('status', 'unknown')}")
+        lines.append(f"Lutris pre-launch hook: {(result.get('lutris_prelaunch') or {}).get('status', 'unknown')}")
     else:
         lines.append(f"Steam shortcut: {(result.get('steam_shortcut') or {}).get('status', 'unknown')}")
         lines.append(f"Steam artwork: {(((result.get('steam_shortcut') or {}).get('artwork') or {}).get('status', 'unknown'))}")
@@ -453,7 +495,7 @@ def action_verify():
         heroic_reason = heroic_info.get("reason")
         if heroic_reason and heroic_reason not in benign_reasons:
             lines.append(f"Heroic shortcut reason: {heroic_reason}")
-    else:
+    elif not lutris_prefix:
         steam_info = result.get("steam_shortcut") or {}
         steam_reason = steam_info.get("reason")
         if steam_reason and steam_reason not in benign_reasons:
@@ -480,6 +522,10 @@ def action_uninstall():
         "Vortex, mods, settings and prefix will remain unchanged."
     ):
         return
+    # After consent: the warnings describe the wait that follows.
+    warn_steam_running(prefix)
+    warn_heroic_running(prefix)
+    warn_lutris_running(prefix)
     try:
         result = package.uninstall(prefix=str(prefix))
     except (OSError, ValueError) as exc:
@@ -495,6 +541,7 @@ def action_uninstall():
     installation = result.get("installation") or {}
     nxm = installation.get("nxm_handler") or {}
     heroic_prefix = result.get("prefix_kind") == "heroic" or _is_heroic_vortex_prefix(prefix)
+    lutris_prefix = result.get("prefix_kind") == "lutris" or _is_lutris_vortex_prefix(prefix)
     steam_restore = result.get("steam_restore") or {}
     heroic_restore = result.get("heroic_restore") or {}
     lines = [
@@ -506,6 +553,10 @@ def action_uninstall():
     ]
     if heroic_prefix:
         lines.append(f"Heroic shortcut restore: {heroic_restore.get('status', 'unknown')}")
+    elif lutris_prefix:
+        lines.append("Lutris library entry: left unchanged")
+        lines.append(f"Lutris shortcut restore: {(result.get('lutris_shortcut_restore') or {}).get('status', 'unknown')}")
+        lines.append(f"Lutris pre-launch hook restore: {(result.get('lutris_prelaunch_restore') or {}).get('status', 'unknown')}")
     else:
         lines.append(f"Steam shortcut restore: {steam_restore.get('status', 'unknown')}")
     lines.append(f"NXM portal: {nxm.get('portal', 'not_applicable')}")
@@ -514,6 +565,11 @@ def action_uninstall():
         for item in heroic_restore.get("unrestored") or []:
             lines.append(f"  Not restored: {item.get('element', 'heroic')} — {item.get('reason')}")
         restore_problem = bool(heroic_restore.get("unrestored"))
+    elif lutris_prefix:
+        restore_problem = (
+            (result.get("lutris_shortcut_restore") or {}).get("status") == "attention_required"
+            or (result.get("lutris_prelaunch_restore") or {}).get("status") == "attention_required"
+        )
     else:
         if result.get("steam_restore_message"):
             lines.append(result["steam_restore_message"])
