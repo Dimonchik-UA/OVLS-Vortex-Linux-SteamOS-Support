@@ -38,12 +38,12 @@ Steam is not required for OVLS itself; only the launcher that manages your Vorte
 
 The usual way to install official Vortex on SteamOS is to add `vortex-setup-*.exe` to Steam as a non-Steam game, select a Proton compatibility tool and run it once. Vortex is then installed to `C:\Program Files\Vortex` inside the prefix Steam created for that game. **DW-Proton and GE-Proton are recommended choices**; they are recommendations only, not a requirement of OVLS.
 
-**Install / Update** in OVLS Installer and OVLS Manager searches for real Vortex installations: the saved prefix, `~/Windows/prefix`, every `<Steam root>/steamapps/compatdata/<appid>` that contains both `pfx/drive_c/users/` and `pfx/drive_c/Program Files/Vortex/Vortex.exe` (across Native Steam roots, the Flatpak Steam root, and additional mounted Steam libraries), and Vortex prefixes found in Heroic Games Launcher configuration, in Lutris installations (native and Flatpak), and in Bottles installations (native and Flatpak; classic bottles and UMU games). A classic Bottles bottle is the exception to the `pfx/` layout: it keeps `drive_c` at the bottle root and is accepted only when Bottles owns the prefix.
+**🔄 Install / Update** in OVLS Installer and OVLS Manager searches for real Vortex installations: the saved prefix, `~/Windows/prefix`, every `<Steam root>/steamapps/compatdata/<appid>` that contains both `pfx/drive_c/users/` and `pfx/drive_c/Program Files/Vortex/Vortex.exe` (across Native Steam roots, the Flatpak Steam root, and additional mounted Steam libraries), and Vortex prefixes found in Heroic Games Launcher configuration, in Lutris installations (native and Flatpak), and in Bottles installations (native and Flatpak; classic bottles and UMU games). A classic Bottles bottle is the exception to the `pfx/` layout: it keeps `drive_c` at the bottle root and is accepted only when Bottles owns the prefix.
 
 - One Vortex found: its prefix is selected and used automatically, no folder search is required.
 - Several found and none already selected: the graphical tools show a list of prefix paths and install only into the one you pick; cancelling aborts the installation.
 - None found: OVLS explains how to install Vortex as a non-Steam game and opens a directory chooser so you can find the prefix yourself. On the command line, pass `--prefix /path/to/compatdata`. The chosen directory is validated before installation.
-- **Select Vortex prefix (pfx)** is a separate Manager action: it always opens the directory chooser, even when a valid prefix is configured, and cancelling it (or declining the confirmation) leaves the configuration unchanged. After you confirm a new prefix, OVLS reinstalls itself into it — removing OVLS from the previous prefix first — and attempts to restore the previous prefix installation if the new installation fails. See [Usage](usage.md#select-vortex-prefix-pfx).
+- **📂 Select Vortex prefix (pfx)** is a separate Manager action: it always opens the directory chooser, even when a valid prefix is configured, and cancelling it (or declining the confirmation) leaves the configuration unchanged. After you confirm a new prefix, OVLS reinstalls itself into it — removing OVLS from the previous prefix first — and attempts to restore the previous prefix installation if the new installation fails. See [Usage](usage.md#select-vortex-prefix-pfx).
 
 Prefixes in additional Steam libraries (another disk or SD card) are scanned when those libraries are present and mounted. Staging targets for such libraries are included in `host.json` v2. If a library is temporarily unmounted, its existing staging target is retained only while it remains registered in Steam; removing the registration is detected by `verify`.
 
@@ -53,7 +53,7 @@ Heroic Games Launcher can own the Wine prefix where official Vortex is installed
 
 1. Add official Vortex to Heroic as a manually added (sideload) Windows application, point it at `vortex-setup-*.exe` (or at `Vortex.exe`) and choose or keep a Wine prefix, then run it once so Vortex installs to `C:\Program Files\Vortex` inside that prefix. Heroic records the app in `sideload_apps/library.json` and the prefix in `GamesConfig/<app_name>.json`.
 2. Close Vortex and Heroic.
-3. Run OVLS Install / Update and select the Heroic prefix from the list. OVLS updates the existing Heroic sideload entry (executable path, title, artwork) and never creates a new Heroic entry.
+3. Run OVLS 🔄 Install / Update and select the Heroic prefix from the list. OVLS updates the existing Heroic sideload entry (executable path, title, artwork) and never creates a new Heroic entry.
 4. Launch Vortex from that Heroic entry. Do not use a Steam shortcut for a Heroic prefix.
 
 > **Note:** finding the Heroic prefix for the Vortex installation (this section) and discovering Heroic Epic/GOG games for Vortex (Auto Discovery) are two different features. The first locates where Vortex itself is installed; the second helps Vortex detect games that Heroic installed.
@@ -64,7 +64,7 @@ Lutris can own the Wine prefix where official Vortex is installed. OVLS detects 
 
 1. Add the official Vortex installer as a Windows game in Lutris and run it once, or keep the existing Lutris entry that already contains Vortex at `C:\Program Files\Vortex`. Lutris stores the entry in `pga.db` and its prefix/executable in `games/<configpath>.yml`.
 2. Close Vortex and Lutris.
-3. Run OVLS Install / Update and select the Lutris prefix. OVLS waits for Lutris to close, updates the existing entry (executable, visible name, artwork and its database flags, pre-launch hook) and keeps an immutable baseline for restore.
+3. Run OVLS 🔄 Install / Update and select the Lutris prefix. OVLS waits for Lutris to close, updates the existing entry (executable, visible name, artwork and its database flags, pre-launch hook) and keeps an immutable baseline for restore.
 4. Launch Vortex from the Lutris entry; the OVLS pre-launch hook refreshes discovery while Vortex runs. Do not use a Steam shortcut for a Lutris prefix.
 
 ### Installing Vortex through Bottles
@@ -73,7 +73,7 @@ Bottles can own the Wine prefix where official Vortex is installed. OVLS detects
 
 1. Add official Vortex to Bottles — as an installed program in a classic bottle, or as a UMU game — and run it once so Vortex installs to `C:\Program Files\Vortex` inside that prefix. A classic bottle keeps the Wine tree (`drive_c/`) directly at the bottle root; a UMU prefix keeps it under `pfx/`.
 2. Close Vortex and Bottles.
-3. Run OVLS Install / Update and select the Bottles prefix. OVLS waits for Bottles to close, updates the existing Bottles entry (visible name `Vortex (OVLS)` and cover; for classic bottles also the managed pre-launch hook and globalization environment variable) and keeps baselines for restore. It never creates a new Bottles entry. UMU games have no Bottles `pre_script` support and no environment-variable workaround; their launches use the discovery snapshot from the last OVLS install or launch.
+3. Run OVLS 🔄 Install / Update and select the Bottles prefix. OVLS waits for Bottles to close, updates the existing Bottles entry (visible name `Vortex (OVLS)` and cover; for classic bottles also the managed pre-launch hook and globalization environment variable) and keeps baselines for restore. It never creates a new Bottles entry. UMU games have no Bottles `pre_script` support and no environment-variable workaround; their launches use the discovery snapshot from the last OVLS install or launch.
 4. Launch Vortex from that Bottles entry. Do not use a Steam shortcut for a Bottles prefix.
 
 ## Step 2: Close Vortex
@@ -92,7 +92,7 @@ cp -r "OVLS Installer" ~/Downloads/OVLS
 
 You do not need a terminal: open the `OVLS Installer` folder in your file manager and double-click `OVLS Installer.desktop`. On SteamOS/KDE, if the system marks the launcher as untrusted, select **Trust and Launch**.
 
-The graphical installer opens with the available actions: **Install / Update**, **Verify**, **Help** and **Uninstall**. Choose **Install / Update** and, if no prefix is selected yet and several Vortex prefixes are found, select the Vortex prefix to use.
+The graphical installer opens with the available actions: **🔄 Install / Update**, **🩺 Verify**, **❓ Help** and **🗑️ Uninstall**. Choose **🔄 Install / Update** and, if no prefix is selected yet and several Vortex prefixes are found, select the Vortex prefix to use.
 
 Alternatively, run the installer from a terminal in the `OVLS Installer` folder:
 
@@ -169,11 +169,11 @@ To update OVLS to a new version:
 
 1. Obtain a new `OVLS Installer` folder (rebuild the package or unpack a new release).
 2. Copy it to any location.
-3. Run `bash install.sh` and choose **Install / Update**.
+3. Run `bash install.sh` and choose **🔄 Install / Update**.
 
 The update refreshes the OVLS copy and its components. Inside the Vortex prefix it only touches OVLS-owned Extension files and may create or update only OVLS-owned discovery data when applicable (Heroic Epic/GOG service data, the Lutris and Bottles discovery snapshots and managed Bottles entry fields, and — for Steam prefixes — standalone Epic/Minigalaxy managed discovery data); it repairs the Vortex uninstall key when missing or broken, creates `libraryfolders.vdf` when missing and repairs it when every path it lists points at a Wine drive that no longer exists in the prefix, and removes leftover `OVLS_IPC_V2` data created by older OVLS versions as legacy cleanup — not as an active IPC channel. Games, mods, and Vortex settings are not changed.
 
-Alternatively, use the OVLS Manager from the application menu (Install / Update). It may check GitHub Releases for updates:
+Alternatively, use the OVLS Manager from the application menu (🔄 Install / Update). It may check GitHub Releases for updates:
 - If you decline the GitHub update, Manager can continue with a normal update from the already installed copy.
 - If the GitHub update check is unavailable (for example, offline), Manager can use the normal update path from the already installed copy.
 - If you confirm the GitHub update but download, SHA-256 verification, preparation, or installation fails, Manager reports the error; there is no automatic fallback to the normal update.
@@ -186,7 +186,7 @@ Run:
 bash install.sh uninstall
 ```
 
-Or use the OVLS Manager from the application menu (Uninstall).
+Or use the OVLS Manager from the application menu (🗑️ Uninstall).
 
 Uninstall removes only OVLS-owned files: the installed copy, shortcuts, the NXM handler, and the installed OVLS Extension from the Vortex plugin directory in the selected prefix (only Extension files owned by OVLS), the OVLS-managed Epic/GOG discovery records it created (GOG registry entries verified by the OVLS ownership marker, Epic manifests inside the OVLS managed directory, and the managed shared registry values only when they still hold the managed path; the standalone Epic (`ovls-epic-*` manifests) and standalone Minigalaxy (managed GOG registry entries) discovery records it created for a Steam prefix), and leftover data of the former JSON IPC channel (`OVLS_IPC_V2` in the Vortex folder) created by older OVLS versions; other files in that folder are kept. It does **not** remove:
 

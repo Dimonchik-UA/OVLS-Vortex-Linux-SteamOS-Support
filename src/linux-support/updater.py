@@ -1,7 +1,7 @@
 """GitHub Releases updater for OVLS (public repository, no authentication).
 
 This module discovers the latest stable release of
-`Dimonchik-UA/Vortex-Linux-Support`, verifies release artifacts, and prepares
+`Dimonchik-UA/OVLS-Vortex-Linux-SteamOS-Support`, verifies release artifacts, and prepares
 a validated package directory that can be passed to ``package.install(...)``.
 
 Security model
@@ -46,8 +46,8 @@ import tempfiles
 # Public configuration
 # ---------------------------------------------------------------------------
 
-REPO_OWNER = "Dimonchik-UA/Vortex-Linux-Support".split("/")[0]
-REPO_NAME = "Dimonchik-UA/Vortex-Linux-Support".split("/")[1]
+REPO_OWNER = "Dimonchik-UA/OVLS-Vortex-Linux-SteamOS-Support".split("/")[0]
+REPO_NAME = "Dimonchik-UA/OVLS-Vortex-Linux-SteamOS-Support".split("/")[1]
 REPO_SLUG = f"{REPO_OWNER}/{REPO_NAME}"
 API_BASE = "https://api.github.com"
 RELEASES_LATEST_URL = f"{API_BASE}/repos/{REPO_SLUG}/releases/latest"

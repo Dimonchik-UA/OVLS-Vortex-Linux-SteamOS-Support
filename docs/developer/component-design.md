@@ -41,7 +41,7 @@ Desktop-mode launcher: discovers Proton prefix, locates Vortex.exe, launches Vor
 Path resolution: determines source tree and extension tree locations for both project checkout and standalone package layouts.
 
 ### `manager.py`
-Graphical manager (kdialog/zenity): Install / Update, Select Vortex prefix (pfx), Verify, Paths & Folders, Uninstall actions. Select prefix opens the directory chooser and, after confirmation, reinstalls OVLS into the new prefix (uninstall from the previous prefix first, with rollback to the previous prefix on failure).
+Graphical manager (kdialog/zenity): 🔄 Install / Update, 📂 Select Vortex prefix (pfx), 🩺 Verify, 📁 Paths & Folders, 🗑️ Uninstall actions. Select prefix opens the directory chooser and, after confirmation, reinstalls OVLS into the new prefix (uninstall from the previous prefix first, with rollback to the previous prefix on failure).
 
 ### `ovls.py`
 Command-line entry point: subcommands for status, discover, inspect-prefix, launch, nxm, launcher, manager, shortcuts, install-extension, remove-extension, install, verify, uninstall, package, check-fs, refresh-heroic-discovery, refresh-lutris-discovery, refresh-bottles-discovery, refresh-epic-discovery, refresh-minigalaxy-discovery, and diagnostics. The former `ipc` subcommand and its `ping`/`get-state`/`ipc-status` aliases were removed with the IPC channel. Launch and NXM dispatch on the prefix kind: Steam prefixes go through Proton, Heroic/Lutris prefixes through their configured runners, and Bottles prefixes through the Bottles entry that owns the prefix.
@@ -148,7 +148,7 @@ Read-only parser of Vortex's `state.v2` in the prefix: discovers games, mods fol
 Helpers for creating and cleaning up OVLS-owned temporary directories and files (staging directories, atomic-write leftovers, diagnostic probes) under the install root and system temp directory.
 
 ### `updater.py`
-GitHub Releases update support for Manager: checks the public `Dimonchik-UA/Vortex-Linux-Support` repository for releases, obtains and verifies the published `SHA256SUMS` for the installer archive, and caches update-check results in the XDG state directory (`$XDG_STATE_HOME/ovls/update-check.json`, with a TTL). Manager uses it to check for updates and to obtain the validated release information needed for an update; the installation itself is performed by `package.install()` called from `manager.py`, not by `updater.py`.
+GitHub Releases update support for Manager: checks the public `Dimonchik-UA/OVLS-Vortex-Linux-SteamOS-Support` repository for releases, obtains and verifies the published `SHA256SUMS` for the installer archive, and caches update-check results in the XDG state directory (`$XDG_STATE_HOME/ovls/update-check.json`, with a TTL). Manager uses it to check for updates and to obtain the validated release information needed for an update; the installation itself is performed by `package.install()` called from `manager.py`, not by `updater.py`.
 
 ## Extension Components
 

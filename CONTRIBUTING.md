@@ -110,7 +110,7 @@ OVLS source code is licensed under the MIT License. Copyright (c) 2026 Dimonchik
 
 The MIT License covers the OVLS source code in this repository only. Vortex is a separate project by Nexus Mods and is distributed under its own terms — it is not part of this repository and is not licensed under the MIT License. Any third-party components, if present, remain under their own licenses.
 
-Repository: https://github.com/Dimonchik-UA/Vortex-Linux-Support
+Repository: https://github.com/Dimonchik-UA/OVLS-Vortex-Linux-SteamOS-Support
 
 ## Code Style
 

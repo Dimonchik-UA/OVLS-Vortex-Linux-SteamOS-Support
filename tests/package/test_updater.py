@@ -232,7 +232,7 @@ class UpdaterTestBase(unittest.TestCase):
             "name": tag,
             "draft": False,
             "prerelease": False,
-            "html_url": "https://github.com/Dimonchik-UA/Vortex-Linux-Support/releases/tag/" + tag,
+            "html_url": "https://github.com/Dimonchik-UA/OVLS-Vortex-Linux-SteamOS-Support/releases/tag/" + tag,
             "assets": assets,
         }
 

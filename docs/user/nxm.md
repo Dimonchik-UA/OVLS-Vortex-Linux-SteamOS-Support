@@ -43,7 +43,7 @@ After that stale choice is cleared, the portal may show an application chooser t
 
 ## Installing or updating the NXM handler
 
-The NXM handler is installed automatically when you run **Install / Update** in OVLS Manager or `bash install.sh install`. It is also updated when you change your Proton prefix.
+The NXM handler is installed automatically when you run **🔄 Install / Update** in OVLS Manager or `bash install.sh install`. It is also updated when you change your Proton prefix.
 
 ## Verifying NXM
 
@@ -53,11 +53,11 @@ Run:
 bash install.sh verify
 ```
 
-The verification output includes the NXM handler status. If it shows anything other than `ok`, re-run **Install / Update** from OVLS Manager.
+The verification output includes the NXM handler status. If it shows anything other than `ok`, re-run **🔄 Install / Update** from OVLS Manager.
 
 ## Uninstalling the NXM handler
 
-Running **Uninstall** in OVLS Manager or `bash install.sh uninstall` removes:
+Running **🗑️ Uninstall** in OVLS Manager or `bash install.sh uninstall` removes:
 
 - `~/.local/share/ovls/ovls-nxm` (the wrapper script)
 - `~/.local/share/applications/ovls-nxm.desktop` (the desktop entry)
@@ -68,7 +68,7 @@ For each of the two files where OVLS is the current default, uninstall tries to 
 ## Known limitations
 
 - OVLS registers `nxm://` only for your desktop user. It does not modify system-wide handler configuration.
-- If another application later registers itself as the default `nxm://` handler, OVLS will no longer receive links. Re-run **Install / Update** to re-register.
+- If another application later registers itself as the default `nxm://` handler, OVLS will no longer receive links. Re-run **🔄 Install / Update** to re-register.
 - A browser that was already running when OVLS changed the handler may need a restart before it picks up the new default.
 - The portal cleanup is best-effort. It clears only the known stale `steam_http_loader` choice for Flatpak Chrome and NXM; it does not guarantee that a link clicked in SteamOS Game Mode reaches Vortex.
 - SteamOS Game Mode is only partially verified: NXM delivery, mod downloads and text input work with Vortex already open. Closed-Vortex delivery and window visibility are not guaranteed. See [Known limitations](limitations.md).

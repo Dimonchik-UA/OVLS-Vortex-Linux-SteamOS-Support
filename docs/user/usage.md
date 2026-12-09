@@ -33,11 +33,11 @@ OVLS Manager provides five actions:
 
 | Action | What it does |
 |--------|--------------|
-| **Install / Update** | Installs or updates the OVLS Extension in the selected Vortex prefix and registers the NXM handler and desktop shortcuts in your user XDG directories. For a Steam prefix, it updates the existing Steam non-Steam shortcut and its artwork and waits up to five minutes for Steam to close; on timeout the whole operation is cancelled before any component changes. For a Heroic prefix, it waits up to five minutes for Heroic to close, updates the existing Heroic sideload Vortex entry, and does not touch Steam shortcut/artwork. For a Lutris prefix, it waits up to five minutes for Lutris to close, updates the existing Lutris entry (executable, name, artwork and its database flags, pre-launch hook), and does not touch Steam shortcut/artwork or the Heroic entry. For a Bottles prefix, it waits up to five minutes for Bottles to close, updates the existing Bottles entry (visible name and cover, and for classic bottles the managed pre-launch hook and environment variable), and does not touch Steam shortcut/artwork or the Heroic/Lutris entries. |
-| **Select Vortex prefix (pfx)** | Opens a manual directory chooser to switch the Vortex prefix OVLS uses and, after your confirmation, reinstalls OVLS into the new prefix. Vortex must be closed in the previous and the new prefix. If the new installation fails, OVLS attempts to restore the previous prefix installation. |
-| **Verify** | Checks that the installed copy, Extension, NXM handler, desktop shortcuts, and launcher integration for the selected prefix (Steam shortcut/artwork, Heroic sideload entry, Lutris entry and pre-launch hook, or Bottles entry, artwork, pre-launch hook and environment), and shows the installed OVLS version. Shortcut/artwork/integration problems are reported as `skipped` or `attention_required` without aborting installation. Steam library configuration is checked in verification data but is not shown as a separate Manager line. |
-| **Paths & Folders** | Opens the folder submenu with the prefix folder, discovered games and their Mods folders, and Mod Downloads Folder. |
-| **Uninstall** | Restores the launcher integration from the baseline (Steam shortcut/artwork for a Steam prefix, Heroic sideload Vortex entry for a Heroic prefix, OVLS-managed Lutris entry fields for a Lutris prefix, or OVLS-managed Bottles entry fields for a Bottles prefix), then removes OVLS components (Extension, NXM handler, shortcuts, backups). Vortex, mods, prefix, and user settings are not touched. |
+| **🔄 Install / Update** | Installs or updates the OVLS Extension in the selected Vortex prefix and registers the NXM handler and desktop shortcuts in your user XDG directories. For a Steam prefix, it updates the existing Steam non-Steam shortcut and its artwork and waits up to five minutes for Steam to close; on timeout the whole operation is cancelled before any component changes. For a Heroic prefix, it waits up to five minutes for Heroic to close, updates the existing Heroic sideload Vortex entry, and does not touch Steam shortcut/artwork. For a Lutris prefix, it waits up to five minutes for Lutris to close, updates the existing Lutris entry (executable, name, artwork and its database flags, pre-launch hook), and does not touch Steam shortcut/artwork or the Heroic entry. For a Bottles prefix, it waits up to five minutes for Bottles to close, updates the existing Bottles entry (visible name and cover, and for classic bottles the managed pre-launch hook and environment variable), and does not touch Steam shortcut/artwork or the Heroic/Lutris entries. |
+| **📂 Select Vortex prefix (pfx)** | Opens a manual directory chooser to switch the Vortex prefix OVLS uses and, after your confirmation, reinstalls OVLS into the new prefix. Vortex must be closed in the previous and the new prefix. If the new installation fails, OVLS attempts to restore the previous prefix installation. |
+| **🩺 Verify** | Checks that the installed copy, Extension, NXM handler, desktop shortcuts, and launcher integration for the selected prefix (Steam shortcut/artwork, Heroic sideload entry, Lutris entry and pre-launch hook, or Bottles entry, artwork, pre-launch hook and environment), and shows the installed OVLS version. Shortcut/artwork/integration problems are reported as `skipped` or `attention_required` without aborting installation. Steam library configuration is checked in verification data but is not shown as a separate Manager line. |
+| **📁 Paths & Folders** | Opens the folder submenu with the prefix folder, discovered games and their Mods folders, and Mod Downloads Folder. |
+| **🗑️ Uninstall** | Restores the launcher integration from the baseline (Steam shortcut/artwork for a Steam prefix, Heroic sideload Vortex entry for a Heroic prefix, OVLS-managed Lutris entry fields for a Lutris prefix, or OVLS-managed Bottles entry fields for a Bottles prefix), then removes OVLS components (Extension, NXM handler, shortcuts, backups). Vortex, mods, prefix, and user settings are not touched. |
 
 ## Using OVLS Manager
 
@@ -78,11 +78,11 @@ This menu contains three actions and `⬅️ Back`:
 
 | Action | What it does |
 |--------|--------------|
-| **Open Vortex prefix folder** | Opens the `pfx` folder of the currently selected Vortex prefix in your file manager. For a classic Bottles bottle, which keeps `drive_c` at the bottle root without a `pfx` folder, it reports that the prefix folder was not found. |
-| **Games & Mods folders** | Opens the discovered-game list and the per-game folder submenu. See below. |
-| **Mod Downloads Folder** | Opens the Vortex mod downloads folder directly in your file manager. No chooser or information dialog is shown. See below. |
+| **↗️ Open Vortex prefix folder** | Opens the `pfx` folder of the currently selected Vortex prefix in your file manager. For a classic Bottles bottle, which keeps `drive_c` at the bottle root without a `pfx` folder, it reports that the prefix folder was not found. |
+| **🎮 Games & Mods folders** | Opens the discovered-game list and the per-game folder submenu. See below. |
+| **📥 Mod Downloads Folder** | Opens the Vortex mod downloads folder directly in your file manager. No chooser or information dialog is shown. See below. |
 
-The Games & Mods folders and Mod Downloads Folder actions read only the Vortex state (`state.v2`) of the currently selected prefix through the read-only OVLS reader. They never change the prefix, never write Vortex settings, and do not use `settings.json`. If no unique prefix is selected, or `state.v2` cannot be read, Manager shows an error and stays in the same menu.
+The 🎮 Games & Mods folders and 📥 Mod Downloads Folder actions read only the Vortex state (`state.v2`) of the currently selected prefix through the read-only OVLS reader. They never change the prefix, never write Vortex settings, and do not use `settings.json`. If no unique prefix is selected, or `state.v2` cannot be read, Manager shows an error and stays in the same menu.
 
 `⬅️ Back` and Cancel move up exactly one level: game submenu → game list → `Paths & Folders` → main menu. Cancel in the main menu closes OVLS Manager. Opening a folder does not change the current level.
 
@@ -94,8 +94,8 @@ OVLS reads the games Vortex has already discovered from `state.v2` in the curren
 
 Selecting a game opens a submenu with `🧩 Open mods staging folder`, `📁 Open game folder` and `⬅️ Back`:
 
-- **Open mods staging folder** opens the staging folder Vortex uses for this game. If Vortex has an explicit `settings.mods.installPath[gameId]`, that path is used exactly as before, including its error messages. Only when that setting is absent does Manager check Vortex's standard `<userData>/<gameId>/mods` folder. The standard folder is opened only if it exists, stays inside `userData`, and contains a regular `__vortex_staging_folder` JSON marker whose `game` and `instance` match the selected prefix's `state.v2`. This is not the `Mods` folder inside the game directory.
-- **Open game folder** opens the installed game folder from `settings.gameMode.discovered[gameId].path`, the same source Vortex uses for its Open Game Folder action.
+- **🧩 Open mods staging folder** opens the staging folder Vortex uses for this game. If Vortex has an explicit `settings.mods.installPath[gameId]`, that path is used exactly as before, including its error messages. Only when that setting is absent does Manager check Vortex's standard `<userData>/<gameId>/mods` folder. The standard folder is opened only if it exists, stays inside `userData`, and contains a regular `__vortex_staging_folder` JSON marker whose `game` and `instance` match the selected prefix's `state.v2`. This is not the `Mods` folder inside the game directory.
+- **📁 Open game folder** opens the installed game folder from `settings.gameMode.discovered[gameId].path`, the same source Vortex uses for its Open Game Folder action.
 
 Both paths are converted from Windows form to a Linux host path, checked to be existing directories, and opened with `xdg-open`. An invalid explicit staging setting is never replaced by the standard path; a missing or unverifiable standard staging folder is reported as an error. No other defaults are substituted, and no Vortex file, marker, setting or mod is changed. If `xdg-open` fails, Manager shows a clear message.
 
@@ -144,7 +144,7 @@ After you choose a valid prefix and confirm, OVLS reinstalls itself: it removes 
 1. Vortex must be closed in the currently configured prefix (if it is running, OVLS asks you to close it first) and in the newly chosen prefix.
 2. The new prefix must be a valid Vortex prefix: for the usual Proton layout it contains `pfx/drive_c/users` and `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe`. A classic Bottles bottle keeps `drive_c` at the bottle root instead of under `pfx/` and is accepted when Bottles owns it.
 
-You do not need to run **Install / Update** separately afterwards; the confirmed switch already reinstalls OVLS into the new prefix.
+You do not need to run **🔄 Install / Update** separately afterwards; the confirmed switch already reinstalls OVLS into the new prefix.
 
 ## Using OVLS from the command line
 
@@ -177,7 +177,7 @@ A valid prefix must contain both `pfx/drive_c/users/` and `pfx/drive_c/Program F
 - **Several found and none selected yet:** the graphical Installer and Manager list the prefix paths, labeled with their source and storage type (`Internal storage`, `SD card`, or `Storage type unknown`), and install only into the one you select. Steam prefixes are labeled with the detected Proton tool (any GE-Proton build is shown as `Proton-GE Latest`); Heroic, Lutris and Bottles prefixes are labeled with the runner configured in that launcher (`Heroic (<runner>)`, `Lutris (<runner>)` or `Bottles (<runner>)`), not a Proton tool. A prefix outside a Steam library that is not managed by Heroic, Lutris or Bottles uses the Steam label with `Proton not detected`. Cancelling aborts the operation.
 - **None found:** OVLS says Vortex was not found, offers a directory chooser, and validates the folder you pick. The CLI requires `--prefix /path/to/compatdata`.
 
-**Select Vortex prefix (pfx)** in the Manager is a separate action: it always opens the directory chooser, never replaces your choice with an automatically found prefix (a found prefix is only the chooser's starting folder), and leaves the saved configuration untouched if you cancel or decline the confirmation. After you confirm, it reinstalls OVLS into the new prefix as described above.
+**📂 Select Vortex prefix (pfx)** in the Manager is a separate action: it always opens the directory chooser, never replaces your choice with an automatically found prefix (a found prefix is only the chooser's starting folder), and leaves the saved configuration untouched if you cancel or decline the confirmation. After you confirm, it reinstalls OVLS into the new prefix as described above.
 
 Prefixes in additional Steam libraries can be detected when those libraries are present and mounted. A temporarily unmounted library does not make an installed prefix invalid on disk, but Install / Update may not be able to rebuild its staging target until the library is mounted again; see [Staging folder](staging.md) and [Diagnostics](diagnostics.md).
 

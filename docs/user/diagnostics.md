@@ -27,11 +27,11 @@ This checks:
 - **Discovery data**: the Heroic, Lutris and Bottles discovery snapshots (`heroic_discovery_snapshot`, `lutris_discovery_snapshot`, `bottles_discovery_snapshot`) are refreshed during verify, and for Steam prefixes standalone Epic/Minigalaxy managed discovery data (`epic_managed_discovery`, `minigalaxy_managed_discovery`) is synced when applicable. The graphical Verify also lists the Bottles discovery snapshot, pre-launch hook and globalization environment statuses for a Bottles prefix
 - **Steam library**: checked by verification and included in command-line JSON (`installation.steam_library`); not shown as a separate line in the graphical installer or OVLS Manager
 
-For most problems, run **Install / Update** from OVLS Manager or `bash install.sh update` to repair the installation. This is **not** guaranteed for the Extension `host.json` states described below.
+For most problems, run **🔄 Install / Update** from OVLS Manager or `bash install.sh update` to repair the installation. This is **not** guaranteed for the Extension `host.json` states described below.
 
 ## Check your prefix
 
-OVLS Manager includes a prefix check as part of **Install / Update** and **Verify**. It verifies:
+OVLS Manager includes a prefix check as part of **🔄 Install / Update** and **🩺 Verify**. It verifies:
 
 - The prefix directory exists
 - The prefix contains `pfx/drive_c/users` (a valid Proton prefix structure)
@@ -99,27 +99,27 @@ This means your staging folder is on a different filesystem volume than your gam
 
 ### Vortex.exe not found in prefix
 
-OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe` in your selected prefix. OVLS accepts a prefix from the config, a known location, the Steam `compatdata/*` scan in Native and Flatpak Steam roots and in mounted additional libraries, Heroic configuration, Lutris installations or Bottles installations only when both `pfx/drive_c/users/` and `Vortex.exe` are present — except a classic Bottles bottle, which keeps `drive_c` at the bottle root and is accepted when Bottles owns it. If nothing is found, Install offers a directory chooser; **Select Vortex prefix (pfx)** always opens it. **Solution:** Install the official Vortex by adding `vortex-setup-*.exe` as a non-Steam game and running it once with a Proton compatibility tool (DW-Proton or GE-Proton are recommended, but not required), or pass `--prefix /path/to/compatdata` explicitly. If another valid prefix is already installed, open **Select Vortex prefix (pfx)** and select its directory manually. **Select Vortex prefix (pfx)** opens a system dialog for manual directory selection and does not use the automatic list of found prefixes.
+OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe` in your selected prefix. OVLS accepts a prefix from the config, a known location, the Steam `compatdata/*` scan in Native and Flatpak Steam roots and in mounted additional libraries, Heroic configuration, Lutris installations or Bottles installations only when both `pfx/drive_c/users/` and `Vortex.exe` are present — except a classic Bottles bottle, which keeps `drive_c` at the bottle root and is accepted when Bottles owns it. If nothing is found, Install offers a directory chooser; **📂 Select Vortex prefix (pfx)** always opens it. **Solution:** Install the official Vortex by adding `vortex-setup-*.exe` as a non-Steam game and running it once with a Proton compatibility tool (DW-Proton or GE-Proton are recommended, but not required), or pass `--prefix /path/to/compatdata` explicitly. If another valid prefix is already installed, open **📂 Select Vortex prefix (pfx)** and select its directory manually. **📂 Select Vortex prefix (pfx)** opens a system dialog for manual directory selection and does not use the automatic list of found prefixes.
 
 ### Heroic Epic / GOG games are not detected in Vortex
 
-If a Heroic Epic or GOG game is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+If a Heroic Epic or GOG game is not shown in Vortex as expected, run **🔄 Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
 
 ### Lutris GOG / Epic games are not detected in Vortex
 
-If a Lutris GOG or Epic game is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). Check the Lutris discovery watcher log (`refresh-lutris-discovery-*` in the OVLS state directory) for skipped entries and their reasons. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+If a Lutris GOG or Epic game is not shown in Vortex as expected, run **🔄 Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). Check the Lutris discovery watcher log (`refresh-lutris-discovery-*` in the OVLS state directory) for skipped entries and their reasons. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
 
 ### Bottles games are not detected in Vortex
 
-If a game installed through Bottles is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). Check the Bottles discovery watcher log (`refresh-bottles-discovery-*` in the OVLS state directory) for skipped entries and their reasons. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+If a game installed through Bottles is not shown in Vortex as expected, run **🔄 Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). Check the Bottles discovery watcher log (`refresh-bottles-discovery-*` in the OVLS state directory) for skipped entries and their reasons. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
 
 ### Standalone Epic / Minigalaxy games are not detected in Vortex
 
-Standalone Epic Games Launcher and Minigalaxy discovery runs only for a Steam-managed Vortex prefix; for Heroic, Lutris or Bottles prefixes it is skipped by design. For a Steam prefix, run **Install / Update** to resync the managed discovery data, and check the relevant watcher log (`refresh-epic-discovery-*` or `refresh-minigalaxy-discovery-*`). A missing or unreadable standalone client never deletes managed records, so stale entries can remain until the client is readable again. Vortex also needs a matching Epic/GOG game extension for the title.
+Standalone Epic Games Launcher and Minigalaxy discovery runs only for a Steam-managed Vortex prefix; for Heroic, Lutris or Bottles prefixes it is skipped by design. For a Steam prefix, run **🔄 Install / Update** to resync the managed discovery data, and check the relevant watcher log (`refresh-epic-discovery-*` or `refresh-minigalaxy-discovery-*`). A missing or unreadable standalone client never deletes managed records, so stale entries can remain until the client is readable again. Vortex also needs a matching Epic/GOG game extension for the title.
 
 ### NXM links do not open in Vortex
 
-If **Verify** reports the NXM handler as not `ok`, run **Install / Update** from OVLS Manager or `bash install.sh install --prefix <your-prefix>` to re-register it. Re-registration fixes handler registration only.
+If **🩺 Verify** reports the NXM handler as not `ok`, run **🔄 Install / Update** from OVLS Manager or `bash install.sh install --prefix <your-prefix>` to re-register it. Re-registration fixes handler registration only.
 
 If the handler is already `ok` in SteamOS Game Mode, this is not a registration problem: NXM delivery is verified only when Vortex is already open, and delivery with Vortex closed or window visibility is not guaranteed. See [Known limitations](limitations.md).
 

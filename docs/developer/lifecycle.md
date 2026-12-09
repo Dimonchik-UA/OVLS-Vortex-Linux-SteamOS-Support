@@ -40,14 +40,14 @@ When launched, OVLS:
 To update OVLS:
 
 1. Obtain a new `OVLS Installer` folder
-2. Run `bash install.sh` and choose **Install / Update**
+2. Run `bash install.sh` and choose **🔄 Install / Update**
 3. The update installs code from the new package into the existing installation
 
 Update is transactional: new files are staged first, previous files are backed up, and the previous state is restored on failure. Files removed from the package are deleted together with the directories they leave empty. Leftover data of the former JSON IPC channel is removed during install and update, once the new Extension is in place. Discovery snapshots and managed discovery data are refreshed for the selected prefix kind — Heroic, Lutris and Bottles snapshots, plus standalone Epic/Minigalaxy managed data for Steam prefixes.
 
 ## Removal
 
-Run `bash install.sh uninstall` or use OVLS Manager (Uninstall). Uninstall:
+Run `bash install.sh uninstall` or use OVLS Manager (🗑️ Uninstall). Uninstall:
 
 - For a Steam prefix, waits up to five minutes for Steam to close (never kills or restarts it), then restores only the four shortcut fields and four artwork files that OVLS changed from the immutable baseline (all-or-nothing for the shortcut fields: one conflict leaves all four untouched); for a Heroic, Lutris or Bottles prefix it waits for that launcher instead and restores only the OVLS-managed fields of the Heroic sideload entry, Lutris entry or Bottles entry (visible name and cover, and for classic bottles the pre-launch hook and environment variable). If Steam is still running after the timeout, uninstall is blocked before components are removed. Fields changed after OVLS and artwork with a different hash are kept and listed in the result. Without a baseline, the oldest suitable timestamped backup is used as a temporary baseline for this uninstall; no permanent baseline is created. If no such backup exists, the original state is reported as unknown and no automatic restore is attempted; the Non-Steam shortcut is never created or deleted.
 - Removes OVLS-owned files (installed copy, saved prefix config, shortcuts, NXM handler, OVLS logs with their managed `.1`/`.2` copies, update cache, recognized OVLS temporary files, `mimeapps.list.ovls-backup-*`, recognized registry backups, Steam/Heroic/Lutris/Bottles baseline and pending files that are no longer needed, owned Bottles/Epic/Minigalaxy discovery watcher files, and recognized timestamped backup directories under the default `backups/` root) after reporting any element that could not be restored; unknown files in `backups/`, unrelated temporary files such as `.ovls-stage-*` or `.libraryfolders-*.tmp`, and a custom `--backup-root` outside the default directory are kept
