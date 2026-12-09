@@ -396,10 +396,31 @@ def remove(applications=None, desktop_path=None):
         pass
     icon = remove_icon()
     manager_icon = remove_manager_icon()
+    removed_dirs = []
+
+    def _rmdir_if_empty(path):
+        # rmdir only succeeds on an empty directory, so any foreign file
+        # left behind (or a symlink) keeps the directory in place.
+        try:
+            path.rmdir()
+            removed_dirs.append(str(path))
+        except OSError:
+            pass
+
+    _rmdir_if_empty(applications_dir(applications))
+    _rmdir_if_empty(desktop_dir(desktop_path))
+    icons_root = desktop.data_home() / "icons"
+    cursor = _icon_target().parent
+    while cursor != icons_root.parent:
+        _rmdir_if_empty(cursor)
+        if cursor == icons_root:
+            break
+        cursor = cursor.parent
     return {
         "status": "ok",
         "removed": removed,
         "skipped": skipped,
+        "removed_dirs": removed_dirs,
         "icon": icon,
         "manager_icon": manager_icon,
     }

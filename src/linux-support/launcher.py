@@ -65,11 +65,21 @@ def save_config(data):
 
 
 def is_prefix(path):
-    return steam.is_vortex_prefix(path)
+    return package.is_prefix(path)
 
 
 def vortex_exe(prefix):
-    return Path(prefix).expanduser() / VORTEX_EXE_REL
+    candidate = Path(prefix).expanduser() / VORTEX_EXE_REL
+    if candidate.is_file():
+        return candidate
+    direct = (
+        Path(prefix).expanduser()
+        / "drive_c"
+        / "Program Files"
+        / "Vortex"
+        / "Vortex.exe"
+    )
+    return direct if direct.is_file() else candidate
 
 
 def find_prefix(config=None):
@@ -310,10 +320,12 @@ def run(argv=None):
         import ovls as _ovls
         heroic_prefix = _ovls._is_heroic_vortex_prefix(prefix)
         lutris_prefix = _ovls._is_lutris_vortex_prefix(prefix)
+        bottles_prefix = _ovls._is_bottles_vortex_prefix(prefix)
     except Exception:
         _ovls = None
         heroic_prefix = False
         lutris_prefix = False
+        bottles_prefix = False
 
     # Same rule as the Heroic snapshot above: discovery data belongs to the
     # prefix, not to the launcher that happens to own it.
@@ -323,6 +335,44 @@ def run(argv=None):
             print(f"OVLS: lutris discovery snapshot: {snap.get('status')}", file=sys.stderr)
     except Exception as exc:
         print(f"OVLS: lutris discovery snapshot refresh failed: {exc}", file=sys.stderr)
+
+    try:
+        snap = extension_installer.refresh_bottles_snapshot(str(prefix))
+        if snap.get("status") not in ("unchanged", "not_installed"):
+            print(f"OVLS: bottles discovery snapshot: {snap.get('status')}", file=sys.stderr)
+    except Exception as exc:
+        print(f"OVLS: bottles discovery snapshot refresh failed: {exc}", file=sys.stderr)
+
+    # Standalone Epic managed manifests are Steam-environment only; the
+    # refresh itself gates on the prefix kind and stays silent otherwise.
+    try:
+        epic_snap = extension_installer.refresh_epic_managed_games(str(prefix))
+        if epic_snap.get("status") == "error":
+            print(f"OVLS: epic managed refresh failed: {epic_snap.get('reason')}", file=sys.stderr)
+    except Exception as exc:
+        print(f"OVLS: epic managed refresh failed: {exc}", file=sys.stderr)
+
+    # Standalone Minigalaxy managed entries are Steam-environment only;
+    # the refresh itself gates on the prefix kind and stays silent otherwise.
+    try:
+        mini_snap = extension_installer.refresh_minigalaxy_managed_games(str(prefix))
+        if mini_snap.get("status") == "error":
+            print(f"OVLS: minigalaxy managed refresh failed: {mini_snap.get('reason')}", file=sys.stderr)
+    except Exception as exc:
+        print(f"OVLS: minigalaxy managed refresh failed: {exc}", file=sys.stderr)
+
+    # Host-side staging folders for games already pointed at a volume
+    # target: the Extension-side creation happens inside the Wine
+    # sandbox view and may never land on the host filesystem.
+    try:
+        staging_folders = extension_installer.ensure_staging_folders(str(prefix))
+        if staging_folders.get("created"):
+            print(
+                f"OVLS: staging folders created: {', '.join(staging_folders['created'])}",
+                file=sys.stderr,
+            )
+    except Exception as exc:
+        print(f"OVLS: staging folders ensure failed: {exc}", file=sys.stderr)
 
     if heroic_prefix:
         proton_path = None
@@ -340,6 +390,18 @@ def run(argv=None):
         proton_path = None
         try:
             result = _ovls._spawn_lutris_vortex(
+                str(prefix),
+                vortex_args=extra_vortex_args,
+                log_path=str(desktop.state_home() / "ovls" / "launch.log"),
+                vortex_exe=str(vortex),
+            )
+        except (OSError, ValueError) as exc:
+            show_message(f"Could not start Vortex:\n{exc}")
+            return 2
+    elif bottles_prefix:
+        proton_path = None
+        try:
+            result = _ovls._spawn_bottles_vortex(
                 str(prefix),
                 vortex_args=extra_vortex_args,
                 log_path=str(desktop.state_home() / "ovls" / "launch.log"),
@@ -376,6 +438,21 @@ def run(argv=None):
             _start_watcher(str(prefix), "refresh-lutris-discovery")
         except Exception as exc:
             print(f"OVLS: lutris watcher start failed: {exc}", file=sys.stderr)
+    if bottles_prefix:
+        try:
+            _start_watcher(str(prefix), "refresh-bottles-discovery")
+        except Exception as exc:
+            print(f"OVLS: bottles watcher start failed: {exc}", file=sys.stderr)
+    if not heroic_prefix and not lutris_prefix and not bottles_prefix:
+        # Default/Steam kind: keep standalone Epic/Minigalaxy in sync.
+        try:
+            _start_watcher(str(prefix), "refresh-epic-discovery")
+        except Exception as exc:
+            print(f"OVLS: epic watcher start failed: {exc}", file=sys.stderr)
+        try:
+            _start_watcher(str(prefix), "refresh-minigalaxy-discovery")
+        except Exception as exc:
+            print(f"OVLS: minigalaxy watcher start failed: {exc}", file=sys.stderr)
 
     payload = {
         "status": "launched",

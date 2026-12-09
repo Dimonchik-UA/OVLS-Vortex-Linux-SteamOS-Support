@@ -118,6 +118,20 @@ def _pid_alive(pid):
     return True
 
 
+def _proc_start_time(pid):
+    """Return Linux ``/proc/<pid>/stat`` starttime, or None if unavailable."""
+    try:
+        stat = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8", errors="replace")
+        end_comm = stat.rfind(")")
+        if end_comm < 0:
+            return None
+        fields = stat[end_comm + 1:].strip().split()
+        start_time = int(fields[19])
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+    return start_time if start_time >= 0 else None
+
+
 def acquire_lock(prefix, name="heroic"):
     """Acquire the single-instance lock for ``prefix``.
 
@@ -147,7 +161,12 @@ def acquire_lock(prefix, name="heroic"):
             return None
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(f"{os.getpid()}\n")
+                pid = os.getpid()
+                start_time = _proc_start_time(pid)
+                if start_time is None:
+                    handle.write(f"{pid}\n")
+                else:
+                    handle.write(f"{pid} {start_time}\n")
         except OSError:
             try:
                 path.unlink()
@@ -286,7 +305,7 @@ def watch(
                 _log("snapshot written")
             elif state == "unchanged":
                 unchanged += 1
-            elif state in ("not_installed", "unresolved"):
+            elif state in ("not_installed", "unresolved", "skipped"):
                 _log(f"snapshot skipped: {state}")
             else:
                 errors += 1

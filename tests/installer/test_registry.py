@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
 sys.path.insert(0, str(PROJECT / "src" / "linux-support"))
 
+import desktop  # noqa: E402
 import installer  # noqa: E402
 import registry  # noqa: E402
 
@@ -259,6 +260,8 @@ class RegistryInstallerTest(PrefixCase):
             installer.heroic_discovery,
             "managed_data_dir",
             return_value=self.root / "data" / "ovls",
+        ), mock.patch.object(
+            desktop, "data_home", return_value=self.root / "data"
         ):
             installer.install(str(prefix), str(SOURCE))
             before = system_reg.read_text(encoding="utf-8").splitlines()
@@ -274,6 +277,60 @@ class RegistryInstallerTest(PrefixCase):
             self.assertIn(line, after)
         # ...while the OVLS-managed discovery values are removed.
         self.assertNotIn('"client"', "\n".join(after))
+
+    def test_detect_classic_layout_includes_running_vortex(self):
+        # Classic Bottles bottles keep drive_c directly (no pfx/): detect
+        # must still carry running_vortex, or setup_ui/Manager crash with
+        # KeyError when installing into such a prefix.
+        classic = self.root / "classic"
+        (classic / "drive_c" / "users" / "steamuser").mkdir(parents=True)
+        vortex_dir = classic / "drive_c" / "Program Files" / "Vortex"
+        vortex_dir.mkdir(parents=True)
+        (vortex_dir / "Vortex.exe").write_bytes(b"stub")
+
+        info = installer.detect(str(classic))
+        self.assertTrue(info["is_proton_prefix"])
+        self.assertTrue(info["vortex_installed"])
+        self.assertTrue(info["vortex_exe"].endswith("drive_c/Program Files/Vortex/Vortex.exe"))
+        self.assertEqual(info["running_vortex"], [])
+
+    def test_install_classic_layout_prefix(self):
+        # End-to-end classic Bottles layout (drive_c/system.reg at the
+        # prefix root, no pfx/): detect, registry repair, Extension install
+        # and verify must all work on the direct layout.
+        classic = self.root / "classic"
+        drive_c = classic / "drive_c"
+        app_dir = drive_c / "Program Files" / "Vortex"
+        app_dir.mkdir(parents=True)
+        (app_dir / "Vortex.exe").write_bytes(b"stub")
+        (app_dir / "Uninstall Vortex.exe").write_bytes(b"stub")
+        # Bottles-style users/: real profile + Public + steamuser symlink,
+        # Vortex not launched yet (no AppData/Vortex directory).
+        users = drive_c / "users"
+        (users / "deck" / "AppData" / "Roaming").mkdir(parents=True)
+        (users / "Public").mkdir(parents=True)
+        (users / "steamuser").symlink_to("deck", target_is_directory=True)
+        dosdevices = classic / "dosdevices"
+        dosdevices.mkdir()
+        (dosdevices / "c:").symlink_to("../drive_c", target_is_directory=True)
+        (dosdevices / "z:").symlink_to("/", target_is_directory=True)
+        (classic / "system.reg").write_text(SYSTEM_REG_TEMPLATE, encoding="utf-8")
+
+        with mock.patch.object(
+            installer.heroic_discovery.heroic, "find_all_heroic_configs", return_value=[]
+        ), mock.patch.object(
+            installer.heroic_discovery,
+            "managed_data_dir",
+            return_value=self.root / "data" / "ovls",
+        ), mock.patch.object(
+            desktop, "data_home", return_value=self.root / "data"
+        ):
+            result = installer.install(str(classic), str(SOURCE))
+            verified = installer.verify(str(classic), str(SOURCE))
+
+        self.assertEqual(result["extension"]["status"], "installed")
+        self.assertEqual(registry.read_state(classic)["status"], "ok")
+        self.assertEqual(verified["status"], "ok")
 
     def test_verify_reports_attention_after_key_removed(self):
         prefix, _app, system_reg = self.make_prefix()

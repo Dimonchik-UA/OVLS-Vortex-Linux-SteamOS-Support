@@ -113,6 +113,30 @@ def _write_atomic(path, data, prefix=".ovls-heroic-shortcut-"):
                 pass
 
 
+def cleanup_orphaned_temps():
+    """Remove OVLS atomic-write leftovers next to Heroic library files."""
+    removed = []
+    directories = []
+    try:
+        library_paths = _sideload_library_paths()
+    except Exception:
+        library_paths = []
+    for lib_path in library_paths:
+        directories.append(Path(lib_path).parent)
+        directories.append(Path(lib_path).parent.parent / "GamesConfig")
+    for directory in dict.fromkeys(directories):
+        if not directory.is_dir():
+            continue
+        for path in directory.glob(".ovls-heroic-shortcut-*"):
+            if path.is_file() and not path.is_symlink():
+                try:
+                    path.unlink()
+                    removed.append(str(path))
+                except OSError:
+                    pass
+    return removed
+
+
 def _write_json(path, payload):
     data = (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1033,6 +1057,7 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
         ovls_values["beforeLaunchScriptPath"] = str(refresher_script_path())
 
         changes = []
+        unknown_value_skip = False
         for field, info in fields.items():
             if not isinstance(info, dict):
                 continue
@@ -1044,6 +1069,11 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
                     original_value = base64.b64decode(original_raw.encode("ascii")).decode("utf-8")
                 except Exception:
                     original_value = None
+            if field == "title" and original_value == SHORTCUT_TITLE:
+                # Baseline captured after a legacy integration already carried
+                # the OVLS title; the clean pre-integration name is plain Vortex.
+                original_value = "Vortex"
+                original_present = True
             current = _current_managed_value(
                 game, field, config_dir=cfg_dir, app_name=app_name,
             )
@@ -1056,6 +1086,7 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
                 result["skipped_user_changed"].append({"app_name": app_name, "field": field})
             else:
                 # Can't determine OVLS value (e.g. installed exe missing). Be conservative: skip.
+                unknown_value_skip = True
                 result["skipped_user_changed"].append({"app_name": app_name, "field": field, "reason": "ovls_value_unknown"})
 
         if not changes:
@@ -1122,7 +1153,10 @@ def restore(prefix=None, stamp=None, dry_run=False, wait=True, timeout=HEROIC_WA
 
         result["restored"].extend([{"app_name": app_name, "field": f} for f, _, _ in changes])
         any_changed = True
-        restored_keys.append(key)
+        if not unknown_value_skip:
+            # Keep the baseline entry when a field could not be judged
+            # (ovls_value_unknown): a later restore may resolve it.
+            restored_keys.append(key)
 
         # beforeLaunchScriptPath is now handled by the same managed-fields
         # flow (field "beforeLaunchScriptPath" via GamesConfig); no extra block.

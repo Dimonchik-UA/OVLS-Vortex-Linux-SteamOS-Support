@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -29,6 +30,15 @@ def fake_proton_script(marker):
         "done\n"
         f"echo {marker}\n"
     )
+
+
+def _reap_process(proc):
+    if proc.poll() is None:
+        proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def feed_pipe(data, chunk=4096):
@@ -297,6 +307,183 @@ class UserLogCleanupTest(unittest.TestCase):
             self.assertFalse(path.exists())
         for path in foreign:
             self.assertTrue(path.exists())
+
+    def test_stop_prefix_watchers_terminates_matching_watcher_only(self):
+        state_dir = self.state / "ovls"
+        state_dir.mkdir(parents=True)
+        prefix = self.root / "prefix"
+        proc = self._spawn_watcher(prefix, "refresh-bottles-discovery")
+        self._write_lock(state_dir, "refresh-bottles-discovery", proc)
+        (state_dir / "refresh-heroic-discovery-abc123.lock").write_text(
+            str(os.getpid())
+        )
+
+        stopped = package._stop_prefix_watchers(prefix)
+
+        self.assertEqual(stopped, [proc.pid])
+        proc.wait(timeout=5)
+        self.assertIsNotNone(proc.poll())
+
+    def test_ovls_entrypoint_variants_are_recognized(self):
+        command = "refresh-bottles-discovery"
+        variants = (
+            ["ovls", command],
+            ["ovls.py", command],
+            ["ovls.py", "launcher", command],
+            ["python3", "-m", "ovls", command],
+            ["python3", "/installed/ovls.py", command],
+        )
+        for tokens in variants:
+            with self.subTest(tokens=tokens):
+                self.assertTrue(package._has_ovls_entrypoint(tokens))
+        self.assertFalse(package._has_ovls_entrypoint(["python3", "-c", command]))
+
+    def test_stop_prefix_watchers_accepts_each_ovls_watcher_type(self):
+        state_dir = self.state / "ovls"
+        state_dir.mkdir(parents=True)
+        prefix = self.root / "prefix"
+        commands = (
+            "refresh-heroic-discovery",
+            "refresh-lutris-discovery",
+            "refresh-bottles-discovery",
+            "refresh-epic-discovery",
+            "refresh-minigalaxy-discovery",
+        )
+        for index, command in enumerate(commands):
+            with self.subTest(command=command):
+                proc = self._spawn_watcher(prefix, command)
+                self._write_lock(state_dir, command, proc, name=f"type-{index}")
+                stopped = package._stop_prefix_watchers(prefix)
+                self.assertIn(proc.pid, stopped)
+                proc.wait(timeout=5)
+
+    def test_stop_prefix_watchers_rejects_foreign_process_with_matching_args(self):
+        self._assert_matching_process_is_preserved(ovls=False)
+
+    def test_stop_prefix_watchers_rejects_wrong_watcher_type(self):
+        self._assert_matching_process_is_preserved(process_command="refresh-heroic-discovery")
+
+    def test_stop_prefix_watchers_rejects_wrong_prefix(self):
+        self._assert_matching_process_is_preserved(prefix_arg=self.root / "other-prefix")
+
+    def test_stop_prefix_watchers_requires_watch_mode(self):
+        self._assert_matching_process_is_preserved(watch=False)
+
+    def test_stop_prefix_watchers_rejects_stale_lock_with_reused_pid(self):
+        self._assert_matching_process_is_preserved(start_time="mismatch")
+
+    def test_stop_prefix_watchers_rejects_stale_pid(self):
+        state_dir = self.state / "ovls"
+        state_dir.mkdir(parents=True)
+        prefix = self.root / "prefix"
+        proc = self._spawn_watcher(prefix, "refresh-bottles-discovery")
+        proc.kill()
+        proc.wait(timeout=5)
+        self._write_lock(state_dir, "refresh-bottles-discovery", proc)
+
+        stopped = package._stop_prefix_watchers(prefix)
+
+        self.assertEqual(stopped, [])
+
+    def test_stop_prefix_watchers_conservatively_rejects_lock_without_start_time(self):
+        self._assert_matching_process_is_preserved(start_time=None)
+
+    def test_kill_if_matching_rechecks_identity_before_term_and_kill(self):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(sig=sig):
+                with mock.patch.object(package, "_matches_ovls_watcher", return_value=True) as matching, \
+                     mock.patch.object(package.os, "kill") as kill:
+                    sent = package._kill_if_matching(
+                        12345, sig, "refresh-bottles-discovery", "/tmp/prefix", 123
+                    )
+                self.assertTrue(sent)
+                matching.assert_called_once_with(
+                    12345, "refresh-bottles-discovery", "/tmp/prefix", 123
+                )
+                kill.assert_called_once_with(12345, sig)
+
+                with mock.patch.object(package, "_matches_ovls_watcher", return_value=False) as matching, \
+                     mock.patch.object(package.os, "kill") as kill:
+                    sent = package._kill_if_matching(
+                        12345, sig, "refresh-bottles-discovery", "/tmp/prefix", 123
+                    )
+                self.assertFalse(sent)
+                matching.assert_called_once_with(
+                    12345, "refresh-bottles-discovery", "/tmp/prefix", 123
+                )
+                kill.assert_not_called()
+
+    def test_stop_prefix_watchers_checks_again_immediately_before_sigkill(self):
+        state_dir = self.state / "ovls"
+        state_dir.mkdir(parents=True)
+        prefix = self.root / "prefix"
+        proc = self._spawn_watcher(prefix, "refresh-bottles-discovery")
+        self._write_lock(state_dir, "refresh-bottles-discovery", proc)
+        proc_id = proc.pid
+
+        with mock.patch.object(
+            package, "_matches_ovls_watcher", side_effect=[True, True, False]
+        ) as matching, \
+             mock.patch.object(package.os, "kill") as kill, \
+             mock.patch.object(package.time, "monotonic", side_effect=[0, 0, 2.1]), \
+             mock.patch.object(package.time, "sleep"):
+            stopped = package._stop_prefix_watchers(prefix)
+
+        self.assertEqual(stopped, [proc_id])
+        self.assertEqual(matching.call_count, 3)
+        self.assertEqual(
+            [call.args[1] for call in kill.call_args_list],
+            [signal.SIGTERM],
+        )
+
+    def _spawn_watcher(
+        self,
+        prefix,
+        command,
+        *,
+        ovls=True,
+        process_command=None,
+        prefix_arg=None,
+        watch=True,
+    ):
+        args = [sys.executable, "-c", "import time; time.sleep(30)"]
+        if ovls:
+            args.append("ovls.py")
+        args.append(process_command or command)
+        args.extend(["--prefix", str(prefix if prefix_arg is None else prefix_arg)])
+        if watch:
+            args.append("--watch")
+        proc = subprocess.Popen(args)
+        self.addCleanup(_reap_process, proc)
+        return proc
+
+    def _assert_matching_process_is_preserved(self, **options):
+        state_dir = self.state / "ovls"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        prefix = self.root / "prefix"
+        lock_command = "refresh-bottles-discovery"
+        process_options = {key: value for key, value in options.items() if key != "start_time"}
+        proc = self._spawn_watcher(prefix, lock_command, **process_options)
+        start_time = options.get("start_time", "auto")
+        self._write_lock(state_dir, lock_command, proc, start_time=start_time)
+
+        stopped = package._stop_prefix_watchers(prefix)
+
+        self.assertNotIn(proc.pid, stopped)
+        self.assertIsNone(proc.poll(), "foreign process must not be terminated")
+
+    def _write_lock(self, state_dir, command, proc, name="abc123", start_time="auto"):
+        import heroic_watcher
+        if start_time == "auto":
+            start_time = heroic_watcher._proc_start_time(proc.pid)
+        elif start_time == "mismatch":
+            start_time = (heroic_watcher._proc_start_time(proc.pid) or 0) + 1
+        fields = [str(proc.pid)]
+        if start_time is not None:
+            fields.append(str(start_time))
+        lock = state_dir / f"{command}-{name}.lock"
+        lock.write_text(" ".join(fields) + "\n", encoding="utf-8")
+        return lock
 
     def test_code_copy_log_rotations_are_removed(self):
         root = self.root / "copy"

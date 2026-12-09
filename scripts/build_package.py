@@ -17,7 +17,7 @@ The package layout is the readable one, not the project one::
   ├── README.md
   └── ovls/
       ├── *.py
-      └── extension/{index.js,info.json}
+      └── extension/{index.js,info.json,heroicDiscovery.js,lutrisDiscovery.js,bottlesDiscovery.js}
 
 ``layout.py`` detects which layout is running, so both trees install the same
 way.

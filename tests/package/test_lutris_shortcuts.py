@@ -309,6 +309,173 @@ class TestRestore(LutrisShortcutsTestCase):
         self.assertIn("User.exe", config.read_text(encoding="utf-8"))
         self.assertEqual(self._icon().read_bytes(), b"user-icon")
 
+    def _set_db(self, statement, params=()):
+        connection = sqlite3.connect(str(self.native / "pga.db"))
+        try:
+            connection.execute(statement, params)
+            connection.commit()
+        finally:
+            connection.close()
+
+    def test_user_modified_banner_flag_only_is_kept(self):
+        self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        self._set_db("UPDATE games SET has_custom_banner = 0 WHERE id = 1")
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("user_modified_banner_flag", {item["reason"] for item in result["skipped"]})
+        self.assertFalse(self._banner().exists())
+        self.assertFalse(self._cover().exists())
+        self.assertEqual(self._flags(), (0, 0))
+        self.assertEqual(self._name(), "Vortex")
+        self.assertFalse(lutris_shortcuts.baseline_path().exists())
+
+    def test_user_modified_banner_file_keeps_file_and_flag(self):
+        self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        self._banner().write_bytes(b"user-banner")
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("user_modified_banner", {item["reason"] for item in result["skipped"]})
+        self.assertEqual(self._banner().read_bytes(), b"user-banner")
+        self.assertFalse(self._cover().exists())
+        self.assertEqual(self._flags(), (1, 0))
+        self.assertEqual(self._name(), "Vortex")
+
+    def test_user_modified_banner_file_and_flag_are_both_kept(self):
+        self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        self._banner().write_bytes(b"user-banner")
+        self._set_db("UPDATE games SET has_custom_banner = 0 WHERE id = 1")
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self._banner().read_bytes(), b"user-banner")
+        self.assertEqual(self._flags(), (0, 0))
+        self.assertEqual(self._name(), "Vortex")
+
+    def test_only_one_field_changed_restores_the_rest(self):
+        config = self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        self._icon().write_bytes(b"user-icon")
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual({item["reason"] for item in result["skipped"]}, {"user_modified_icon"})
+        self.assertEqual(self._icon().read_bytes(), b"user-icon")
+        self.assertIn("/games/vortex/setup.exe", config.read_text(encoding="utf-8"))
+        self.assertEqual(self._flags(), (0, 0))
+        self.assertEqual(self._name(), "Vortex")
+
+    def test_missing_media_backup_fails_and_keeps_baseline(self):
+        self._install("/games/vortex/setup.exe")
+        self._banner().parent.mkdir(parents=True)
+        self._banner().write_bytes(b"old-banner")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        baseline = lutris_shortcuts.baseline_path()
+        entry = next(iter(__import__("json").loads(baseline.read_text())["entries"].values()))
+        for backup in entry["banner"]["backups"]:
+            Path(backup).unlink()
+        managed_banner = self._banner().read_bytes()
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "attention_required")
+        self.assertIn("restore_failed_banner", {item["reason"] for item in result["skipped"]})
+        self.assertTrue(baseline.is_file())
+        self.assertEqual(self._banner().read_bytes(), managed_banner)
+
+    def test_corrupt_baseline_fails_without_touching_lutris(self):
+        config = self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        baseline = lutris_shortcuts.baseline_path()
+        baseline.write_text("{not json", encoding="utf-8")
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "attention_required")
+        self.assertEqual(result["reason"], "invalid_baseline")
+        self.assertEqual(baseline.read_text(encoding="utf-8"), "{not json")
+        self.assertEqual(self._name(), "Vortex (OVLS)")
+        self.assertEqual(self._flags(), (1, 1))
+        self.assertIn("Program Files/Vortex/Vortex.exe", config.read_text(encoding="utf-8"))
+
+    def test_missing_baseline_is_noop_and_preserves_current_values(self):
+        self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        lutris_shortcuts.baseline_path().unlink()
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result, {"status": "ok", "restored": [], "skipped": []})
+        self.assertEqual(self._name(), "Vortex (OVLS)")
+        self.assertEqual(self._flags(), (1, 1))
+
+    def test_flag_write_failure_keeps_baseline_and_retry_succeeds(self):
+        self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+
+        with mock.patch.object(lutris_shortcuts, "_set_flag", return_value=False):
+            result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "attention_required")
+        reasons = {item["reason"] for item in result["skipped"]}
+        self.assertIn("restore_failed_banner_flag", reasons)
+        self.assertIn("restore_failed_cover_flag", reasons)
+        self.assertTrue(lutris_shortcuts.baseline_path().is_file())
+        self.assertEqual(self._flags(), (1, 1))
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(lutris_shortcuts.baseline_path().exists())
+        self.assertEqual(self._flags(), (0, 0))
+
+        repeated = lutris_shortcuts.restore(prefix=str(self.prefix))
+        self.assertEqual(repeated, {"status": "ok", "restored": [], "skipped": []})
+        self.assertEqual(self._flags(), (0, 0))
+
+    def test_name_write_failure_keeps_baseline_and_retry_succeeds(self):
+        self._install("/games/vortex/setup.exe")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+
+        with mock.patch.object(lutris_shortcuts, "_set_game_name", return_value=False):
+            result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "attention_required")
+        self.assertIn("restore_failed_name", {item["reason"] for item in result["skipped"]})
+        self.assertTrue(lutris_shortcuts.baseline_path().is_file())
+        self.assertEqual(self._name(), "Vortex (OVLS)")
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self._name(), "Vortex")
+        self.assertFalse(lutris_shortcuts.baseline_path().exists())
+
+    def test_empty_original_name_is_restored(self):
+        self._install("/games/vortex/setup.exe")
+        self._set_db("UPDATE games SET name = '' WHERE id = 1")
+        lutris_shortcuts.integrate(prefix=str(self.prefix))
+        self.assertEqual(self._name(), "Vortex (OVLS)")
+
+        result = lutris_shortcuts.restore(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self._name(), "")
+
+    def test_set_flag_and_name_require_existing_row(self):
+        self._install("/games/vortex/setup.exe")
+        db_path = self.native / "pga.db"
+        self.assertFalse(lutris_shortcuts._set_flag(db_path, 999, "has_custom_banner", 0))
+        self.assertFalse(lutris_shortcuts._set_game_name(db_path, 999, "Vortex"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,16 @@ class HeroicWatcherTest(unittest.TestCase):
         lock2 = hw.acquire_lock(self.prefix)
         self.assertIsNone(lock2)
 
+    def test_lock_records_process_start_time(self):
+        lock = hw.acquire_lock(self.prefix)
+        self.assertIsNotNone(lock)
+        self.addCleanup(lambda: hw.release_lock(lock))
+        fields = lock.read_text(encoding="utf-8").strip().split()
+        self.assertEqual(len(fields), 2)
+        self.assertEqual(int(fields[0]), os.getpid())
+        self.assertEqual(int(fields[1]), hw._proc_start_time(os.getpid()))
+        self.assertEqual(hw._read_pid(lock), os.getpid())
+
     def test_stale_lock_is_reclaimed(self):
         path = hw.lock_path(self.prefix)
         path.parent.mkdir(parents=True, exist_ok=True)

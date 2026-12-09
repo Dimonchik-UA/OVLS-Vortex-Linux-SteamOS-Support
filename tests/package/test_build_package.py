@@ -283,6 +283,17 @@ class BuildPackageTest(unittest.TestCase):
         )["version"]
         self.assertEqual(build_package.check_version_consistency(), version)
 
+    def test_docstring_lists_every_extension_file(self):
+        # The layout diagram must not drift from the shipped Extension files.
+        for name in (
+            "index.js",
+            "info.json",
+            "heroicDiscovery.js",
+            "lutrisDiscovery.js",
+            "bottlesDiscovery.js",
+        ):
+            self.assertIn(name, build_package.__doc__)
+
     def test_version_consistency_rejects_mismatch(self):
         project = self.root / "version-project"
         (project / "src" / "linux-support").mkdir(parents=True)

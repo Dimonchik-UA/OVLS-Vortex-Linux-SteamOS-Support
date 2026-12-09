@@ -59,6 +59,8 @@ yarn-error.log*
 *.pid
 *.seed
 .ovls-build
+# Test temp prefixes (tempfile.mkdtemp under tests/, incl. watcher leftovers)
+/tests/**/ovls-*/
 
 # OS-generated files
 .DS_Store

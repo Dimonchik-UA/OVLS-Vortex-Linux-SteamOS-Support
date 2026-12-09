@@ -6,7 +6,8 @@ A thin ``kdialog`` menu (``zenity`` as fallback) over the installed package:
     Extension, NXM handler and shortcuts from the installed copy;
   * Verify           — ``package.verify`` (copy, prefix integration, shortcuts);
   * Uninstall        — ``package.uninstall``; a blocked removal keeps everything;
-  * Change prefix    — refused while Vortex runs, config/NXM rolled back on error.
+  * Change prefix    — confirmed reinstall: uninstall from the old prefix,
+    then install into the new one (refused while Vortex runs).
 
 Destructive actions require a dialog answer; without a dialog tool they are
 refused instead of running silently. No new dependencies, no Vortex changes.
@@ -228,6 +229,159 @@ def _self_refresh_install(prefix):
     return package.install(prefix=str(prefix), update=True)
 
 
+_FAILED_INSTALL_STATUSES = {
+    "attention_required",
+    "blocked",
+    "cancelled",
+    "error",
+    "failed",
+}
+_SNAPSHOT_FAILURE_STATUSES = _FAILED_INSTALL_STATUSES | {
+    "invalid_managed_file",
+    "not_installed",
+    "unresolved",
+}
+
+
+def _component_failure(label, component, failed_statuses=_FAILED_INSTALL_STATUSES):
+    if isinstance(component, dict) and component.get("status") in failed_statuses:
+        return f"{label}: {component.get('reason') or component.get('status')}"
+    return None
+
+
+def _install_result_failure(result):
+    """Return a failure description for a change-prefix install, or None.
+
+    ``package.install`` can return overall ``ok`` while a component needs
+    attention (C-07). A prefix switch must not call that success: any
+    unsuccessful top-level or known component result is a failure here.
+    """
+    if not isinstance(result, dict):
+        return "install result unavailable"
+    if result.get("status") != "ok":
+        return result.get("message") or result.get("reason") or result.get("status") or "install failed"
+
+    for key in (
+        "copy",
+        "installation",
+        "nxm_handler",
+        "shortcuts",
+        "lutris_prelaunch",
+        "lutris_shortcut",
+        "bottles_artwork",
+        "bottles_prelaunch",
+        "bottles_env",
+    ):
+        failure = _component_failure(key, result.get(key))
+        if failure:
+            return failure
+
+    installation = result.get("installation")
+    if isinstance(installation, dict):
+        failure = _component_failure("installation.extension", installation.get("extension"))
+        if failure:
+            return failure
+
+    for key in (
+        "heroic_discovery_snapshot",
+        "lutris_discovery_snapshot",
+        "bottles_discovery_snapshot",
+        "epic_managed_discovery",
+        "minigalaxy_managed_discovery",
+    ):
+        failure = _component_failure(key, result.get(key), _SNAPSHOT_FAILURE_STATUSES)
+        if failure:
+            return failure
+
+    steam_shortcut = result.get("steam_shortcut")
+    if isinstance(steam_shortcut, dict):
+        failure = _component_failure("steam_shortcut", steam_shortcut)
+        if failure:
+            return failure
+        if steam_shortcut.get("status") == "skipped" and steam_shortcut.get("reason") in (
+            "no_shortcuts_file",
+            "shortcut_not_found",
+            "steam_running",
+        ):
+            return f"steam_shortcut: {steam_shortcut.get('reason')}"
+        failure = _component_failure("steam_shortcut.artwork", steam_shortcut.get("artwork"))
+        if failure:
+            return failure
+
+    heroic_shortcut = result.get("heroic_shortcut")
+    if isinstance(heroic_shortcut, dict):
+        failure = _component_failure("heroic_shortcut", heroic_shortcut)
+        if failure:
+            return failure
+        if heroic_shortcut.get("status") == "skipped" and heroic_shortcut.get("reason") in (
+            "heroic_running",
+            "vortex_setup_not_found",
+        ):
+            return f"heroic_shortcut: {heroic_shortcut.get('reason')}"
+        failure = _component_failure("heroic_shortcut.artwork", heroic_shortcut.get("artwork"))
+        if failure:
+            return failure
+    return None
+
+
+def _snapshot_config():
+    """Snapshot the saved OVLS config bytes for change-prefix rollback."""
+    try:
+        path = package.config_path()
+        if path.is_file() and not path.is_symlink():
+            return True, path.read_bytes()
+    except Exception:
+        pass
+    return False, None
+
+
+def _restore_config(snapshot):
+    """Restore a config snapshot; return an error string or None."""
+    exists, data = snapshot
+    try:
+        path = package.config_path()
+        if not exists:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        try:
+            package._write_text(path, data.decode("utf-8"), 0o600)
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            with path.open("wb") as handle:
+                handle.write(data)
+            os.chmod(path, 0o600)
+    except Exception as exc:
+        return str(exc)
+    return None
+
+
+def _clear_saved_steam_appid():
+    """Remove the old prefix's saved Steam AppID before installing a new one.
+
+    A different Steam prefix must be matched by its own AppID only; keeping
+    the old saved AppID makes Steam integration ambiguous when both shortcut
+    entries exist. The caller restores the full config snapshot on rollback.
+    """
+    try:
+        path = package.config_path()
+        if not path.is_file() or path.is_symlink():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or "steam_shortcut_appid" not in data:
+            return None
+        del data["steam_shortcut_appid"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        package._write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", 0o600)
+    except Exception as exc:
+        return str(exc)
+    return None
+
+
 def _github_release_install(prefix):
     """Download, verify, extract and install a GitHub release package.
 
@@ -324,6 +478,7 @@ def action_install(prefix=None):
     setup_ui.warn_steam_running(prefix)
     setup_ui.warn_heroic_running(prefix)
     setup_ui.warn_lutris_running(prefix)
+    setup_ui.warn_bottles_running(prefix)
 
     # If a verified GitHub release update is available, offer it through the
     # existing Install / Update action. Refusal/unknown/unavailable keeps the
@@ -391,80 +546,25 @@ def action_install(prefix=None):
     except OSError as exc:
         cache_warning = f"Update cache could not be cleared: {exc}"
 
-    shortcuts = result.get("shortcuts") or {}
     gh = result.get("github_update") or {}
-    installation = result.get("installation") or {}
-    ext_status = (installation.get("extension") or {}).get("status", "unknown")
-    extension_ok = ext_status in ("installed", "unchanged", "would_install")
-    title = "Components updated."
-    if not extension_ok:
-        title = f"Extension needs attention ({ext_status})."
-    elif gh.get("status") == "installed":
-        version = gh.get("version") or "new version"
-        title = f"OVLS update installed ({version})."
+    github_version = None
+    if gh.get("status") == "installed":
+        github_version = gh.get("version") or "new version"
+    text, ok = setup_ui.format_install_result(
+        result, prefix, update=True, github_version=github_version, cache_warning=cache_warning
+    )
+    if ok:
+        launcher.show_info(text)
+    else:
+        launcher.show_message(text)
 
-    steam = result.get("steam_shortcut") or {}
-    steam_artwork = steam.get("artwork") or {}
-    heroic_shortcut = result.get("heroic_shortcut") or {}
-    heroic_prefix = result.get("prefix_kind") == "heroic" or package._is_heroic_vortex_prefix(prefix)
-    lutris_prefix = result.get("prefix_kind") == "lutris" or package._is_lutris_vortex_prefix(prefix)
-    lines = [
-        title,
-        "",
-        f"Extension: {ext_status}",
-        f"NXM: {(result.get('nxm_handler') or {}).get('status', 'unknown')}",
-        f"Shortcuts: {shortcuts.get('status', 'unknown')}",
-        f"Installed copy: {(result.get('copy') or {}).get('app', 'unknown')}",
-    ]
-    if heroic_prefix:
-        lines.append(f"Heroic shortcut: {heroic_shortcut.get('status', 'unknown')}")
-    elif lutris_prefix:
-        lines.append(f"Lutris shortcut: {(result.get('lutris_shortcut') or {}).get('status', 'unknown')}")
-    else:
-        lines.append(f"Steam shortcut: {steam.get('status', 'unknown')}")
-        lines.append(f"Steam artwork: {steam_artwork.get('status', 'unknown')}")
-    notes = _shortcut_notes(shortcuts)
-    benign_reasons = {"not_applicable", "already_integrated"}
-    if heroic_prefix:
-        if heroic_shortcut.get("reason") and heroic_shortcut.get("reason") not in benign_reasons:
-            notes.append(f"Heroic shortcut: {heroic_shortcut['reason']}")
-    elif not lutris_prefix:
-        if steam.get("reason") and steam.get("reason") not in benign_reasons:
-            notes.append(f"Steam shortcut: {steam['reason']}")
-        if steam_artwork.get("reason") and steam_artwork.get("reason") not in benign_reasons:
-            notes.append(f"Steam artwork: {steam_artwork['reason']}")
-        if steam.get("baseline"):
-            notes.append(f"Steam baseline: {steam['baseline'].get('status', 'unknown')}")
-        if steam.get("pending"):
-            notes.append(f"Steam restore pending: {steam['pending'].get('reason', 'unknown')}")
-    filtered_notes = []
-    seen = set()
-    for n in notes:
-        if n not in seen:
-            filtered_notes.append(n)
-            seen.add(n)
-    if filtered_notes:
-        lines.extend(filtered_notes)
-    if cache_warning:
-        lines.extend(["", cache_warning])
-    steam_ok = steam.get("status") == "ok" or heroic_prefix or lutris_prefix
-    steam_artwork_ok = steam_artwork.get("status") == "ok" or heroic_prefix or lutris_prefix
-    heroic_ok = (heroic_shortcut.get("status") != "attention_required") or (not heroic_prefix)
-    if (
-        extension_ok
-        and result.get("status") == "ok"
-        and shortcuts.get("status") == "ok"
-        and steam_ok
-        and steam_artwork_ok
-        and heroic_ok
-    ):
-        launcher.show_info("\n".join(lines))
-    else:
-        launcher.show_message("\n".join(lines))
 
 
 def action_verify():
-    prefix = _require_prefix()
+    if not setup_ui._installed():
+        launcher.show_message("OVLS is not installed.")
+        return
+    prefix = _require_prefix(save=False)
     if not prefix:
         return
     if not launcher.vortex_exe(prefix).is_file():
@@ -475,71 +575,12 @@ def action_verify():
     except (OSError, ValueError) as exc:
         launcher.show_message(f"Verification failed:\n{exc}")
         return
-    ok = result["status"] == "ok"
-    heroic_prefix = result.get("prefix_kind") == "heroic" or package._is_heroic_vortex_prefix(prefix)
-    lutris_prefix = result.get("prefix_kind") == "lutris" or package._is_lutris_vortex_prefix(prefix)
-    proton_label = steam.proton_display_name(steam.selected_proton_name(prefix))
-    if heroic_prefix:
-        try:
-            import heroic as _heroic
-            info = _heroic.vortex_prefix_info(prefix)
-            runners = (info or {}).get("runners") or []
-            if runners:
-                proton_label = runners[0]
-        except Exception:
-            pass
-    elif lutris_prefix:
-        proton_label = _lutris_runner_label(prefix)
-    lines = [
-        "Verification completed: " + ("OK" if ok else "needs attention"),
-        "",
-        f"Prefix: {result.get('prefix') or prefix}",
-        f"Proton: {proton_label}",
-        f"OVLS version: {updater.current_local_version() or 'unknown'}",
-        f"Code copy: {result['copy']['status']}",
-        f"Shortcuts: {result['shortcuts']['status']}",
-    ]
-    if heroic_prefix:
-        lines.append(f"Heroic shortcut: {(result.get('heroic_shortcut') or {}).get('status', 'unknown')}")
-    elif lutris_prefix:
-        lines.append(f"Lutris shortcut: {(result.get('lutris_shortcut') or {}).get('status', 'unknown')}")
-        lines.append(f"Lutris pre-launch hook: {(result.get('lutris_prelaunch') or {}).get('status', 'unknown')}")
-    else:
-        lines.append(f"Steam shortcut: {(result.get('steam_shortcut') or {}).get('status', 'unknown')}")
-        lines.append(f"Steam artwork: {(((result.get('steam_shortcut') or {}).get('artwork') or {}).get('status', 'unknown'))}")
-    installed = result.get("installation")
-    if installed:
-        lines.extend(
-            [
-                f"Extension: {installed['extension']['status']}",
-                f"Vortex uninstall key: {installed['vortex_registry']['status']}",
-                f"NXM handler: {installed['nxm_handler']['status']}",
-            ]
-        )
-    elif result.get("reason"):
-        lines.append(f"Reason: {result['reason']}")
-    for key, item in result["shortcuts"]["files"].items():
-        if item["status"] != "ok":
-            lines.append(f"  {key}: {item['status']} — {item['path']}")
-    benign_reasons = {"not_applicable", "already_integrated"}
-    if heroic_prefix:
-        heroic_info = result.get("heroic_shortcut") or {}
-        heroic_reason = heroic_info.get("reason")
-        if heroic_reason and heroic_reason not in benign_reasons:
-            lines.append(f"Heroic shortcut reason: {heroic_reason}")
-    elif not lutris_prefix:
-        steam_info = result.get("steam_shortcut") or {}
-        steam_reason = steam_info.get("reason")
-        if steam_reason and steam_reason not in benign_reasons:
-            lines.append(f"Steam shortcut reason: {steam_reason}")
-        artwork_reason = (steam_info.get("artwork") or {}).get("reason")
-        if artwork_reason and artwork_reason not in benign_reasons:
-            lines.append(f"Steam artwork reason: {artwork_reason}")
-    text = "\n".join(lines)
+    text, ok = setup_ui.format_verify_result(result, prefix)
     if ok:
         launcher.show_info(text)
     else:
         launcher.show_message(text)
+
 
 
 def action_uninstall():
@@ -555,6 +596,7 @@ def action_uninstall():
     setup_ui.warn_steam_running(prefix)
     setup_ui.warn_heroic_running(prefix)
     setup_ui.warn_lutris_running(prefix)
+    setup_ui.warn_bottles_running(prefix)
     try:
         result = package.uninstall(prefix=str(prefix))
     except (OSError, ValueError) as exc:
@@ -566,83 +608,23 @@ def action_uninstall():
             or "Removal blocked. Components, shortcuts and settings were kept."
         )
         return False
-    shortcuts = result.get("shortcuts") or {}
-    installation = result.get("installation") or {}
-    nxm = installation.get("nxm_handler") or {}
-    heroic_prefix = result.get("prefix_kind") == "heroic" or package._is_heroic_vortex_prefix(prefix)
-    lutris_prefix = result.get("prefix_kind") == "lutris" or package._is_lutris_vortex_prefix(prefix)
-    steam_restore = result.get("steam_restore") or {}
-    heroic_restore = result.get("heroic_restore") or {}
-    lines = [
-        "Components removed.",
-        "",
-        f"Extension: {(installation.get('extension') or {}).get('status', 'unknown')}",
-        f"NXM: {nxm.get('status', 'unknown')}",
-        f"Shortcut files removed: {len(shortcuts.get('removed', []))}",
-    ]
-    if heroic_prefix:
-        lines.append(f"Heroic shortcut restore: {heroic_restore.get('status', 'unknown')}")
-    elif lutris_prefix:
-        lines.append("Lutris library entry: left unchanged")
-        lines.append(f"Lutris shortcut restore: {(result.get('lutris_shortcut_restore') or {}).get('status', 'unknown')}")
-        lines.append(f"Lutris pre-launch hook restore: {(result.get('lutris_prelaunch_restore') or {}).get('status', 'unknown')}")
-    else:
-        lines.append(f"Steam shortcut restore: {steam_restore.get('status', 'unknown')}")
-    lines.append(f"NXM portal: {nxm.get('portal', 'not_applicable')}")
-    restore_problem = False
-    if heroic_prefix:
-        for item in heroic_restore.get("unrestored") or []:
-            lines.append(f"  Not restored: {item.get('element', 'heroic')} — {item.get('reason')}")
-        restore_problem = bool(heroic_restore.get("unrestored"))
-    elif lutris_prefix:
-        restore_problem = (
-            (result.get("lutris_shortcut_restore") or {}).get("status") == "attention_required"
-            or (result.get("lutris_prelaunch_restore") or {}).get("status") == "attention_required"
-        )
-    else:
-        if result.get("steam_restore_message"):
-            lines.append(result["steam_restore_message"])
-        for item in steam_restore.get("unrestored") or []:
-            lines.append(f"  Not restored: {item.get('element')} — {item.get('reason')}")
-        restore_problem = bool(steam_restore.get("unrestored") or result.get("steam_restore_message"))
-    lines.extend(
+    text, restore_problem = setup_ui.format_uninstall_result(
+        result,
+        prefix,
         [
-            "",
-            "Vortex and prefix were not changed.",
-            "",
             "OVLS Manager will now close: its installed copy has been removed.\n"
             "To reinstall, run from the package directory:\n"
-            "bash install.sh install",
-        ]
+            "bash install.sh install"
+        ],
     )
     show = launcher.show_message if restore_problem else launcher.show_info
-    show("\n".join(lines))
+    show(text)
     return True
 
-
-def _restore_prefix(previous_config, previous_prefix):
-    try:
-        if previous_config:
-            package.save_prefix(previous_config)
-        else:
-            package.remove_config()
-    except OSError as exc:
-        print(f"OVLS Manager: cannot restore prefix config: {exc}", file=sys.stderr)
-    if not previous_prefix:
-        return
-    try:
-        desktop.install_handler(
-            str(previous_prefix),
-            str(package.app_root()),
-            ovls_py=str(package.installed_entry_point()),
-        )
-    except (OSError, ValueError) as exc:
-        print(f"OVLS Manager: cannot restore nxm handler: {exc}", file=sys.stderr)
 
 
 def action_change_prefix():
     previous_prefix = current_prefix()
-    previous_config = package.load_prefix()
     if previous_prefix:
         info = installer.detect(str(previous_prefix))
         if info["running_vortex"]:
@@ -664,24 +646,114 @@ def action_change_prefix():
     if not launcher.vortex_exe(chosen).is_file():
         launcher.show_message(f"Vortex.exe not found in prefix:\n{launcher.vortex_exe(chosen)}")
         return
-    try:
-        package.save_prefix(chosen)
-        handler = desktop.install_handler(
-            str(chosen),
-            str(package.app_root()),
-            ovls_py=str(package.installed_entry_point()),
+    chosen_info = installer.detect(str(chosen))
+    if chosen_info["running_vortex"]:
+        launcher.show_message(
+            "Vortex is running in the selected prefix. Close it before changing prefix."
         )
-        if handler.get("status") == "attention_required":
-            raise ValueError("NXM handler is not registered (check xdg-mime)")
-    except (OSError, ValueError) as exc:
-        _restore_prefix(previous_config, previous_prefix)
-        launcher.show_message(f"Prefix was not changed:\n{exc}")
         return
-    launcher.show_info(
-        "Prefix saved:\n"
-        f"{chosen}\n\n"
-        "Click Install / Update to install components in the new prefix."
-    )
+    # Changing the target prefix reinstalls OVLS: confirm before any
+    # change so a refusal leaves the old prefix completely untouched.
+    if not _confirm(
+        "To change the Vortex prefix, OVLS must be reinstalled. Reinstall?"
+    ):
+        return
+    # Snapshot the saved config only after confirmation. It is restored
+    # before a rollback reinstall so the old prefix/AppID are used again.
+    config_snapshot = _snapshot_config()
+    had_old_integration = False
+    if previous_prefix and extension_installer.is_installed(previous_prefix):
+        had_old_integration = True
+        try:
+            removed = package.uninstall(str(previous_prefix), keep_shared=True)
+        except Exception as exc:
+            launcher.show_message(
+                "Failed to remove OVLS from the previous prefix:\n"
+                f"{exc}\n\n"
+                "Installation into the new prefix was not started."
+            )
+            return
+        if not isinstance(removed, dict) or removed.get("status") != "ok":
+            detail = ""
+            if isinstance(removed, dict):
+                detail = removed.get("message") or removed.get("reason") or removed.get("status") or ""
+            launcher.show_message(
+                "Failed to remove OVLS from the previous prefix:\n"
+                f"{detail}\n\n"
+                "Installation into the new prefix was not started."
+            )
+            return
+
+    new_error = None
+    clear_error = None
+    if previous_prefix and Path(chosen) != Path(previous_prefix).expanduser().resolve():
+        clear_error = _clear_saved_steam_appid()
+    if clear_error:
+        new_error = f"could not clear the saved Steam shortcut AppID: {clear_error}"
+    else:
+        try:
+            result = _self_refresh_install(str(chosen))
+        except Exception as exc:
+            new_error = str(exc)
+        else:
+            new_error = _install_result_failure(result)
+
+    if new_error is None:
+        launcher.show_info(
+            "Prefix changed:\n"
+            f"{chosen}\n\n"
+            "OVLS was reinstalled in the new prefix."
+        )
+        return
+
+    cleanup_error = None
+    try:
+        if extension_installer.is_installed(chosen):
+            cleanup = package.uninstall(str(chosen), keep_shared=True)
+            if not isinstance(cleanup, dict) or cleanup.get("status") != "ok":
+                if isinstance(cleanup, dict):
+                    cleanup_error = (
+                        cleanup.get("message")
+                        or cleanup.get("reason")
+                        or cleanup.get("status")
+                        or "cleanup failed"
+                    )
+                else:
+                    cleanup_error = "cleanup failed"
+    except Exception as exc:
+        cleanup_error = str(exc)
+
+    config_error = _restore_config(config_snapshot)
+
+    rollback_error = None
+    if had_old_integration:
+        try:
+            rollback_result = _self_refresh_install(str(previous_prefix))
+        except Exception as exc:
+            rollback_error = str(exc)
+        else:
+            rollback_error = _install_result_failure(rollback_result)
+
+    lines = [
+        "Installation into the new prefix failed:",
+        str(new_error),
+        "",
+    ]
+    if had_old_integration:
+        if rollback_error:
+            lines.extend(["Rollback to the previous prefix failed:", str(rollback_error)])
+        else:
+            lines.append("Rollback to the previous prefix completed.")
+    else:
+        lines.append(
+            "No previous OVLS integration was installed, so there was no "
+            "previous prefix integration to reinstall."
+        )
+    if cleanup_error:
+        lines.extend(["", "Cleanup of the new prefix was incomplete:", str(cleanup_error)])
+    if config_error:
+        lines.extend(["", "Saved configuration could not be fully restored:", str(config_error)])
+    launcher.show_message("\n".join(lines))
 
 
 def action_open_prefix_folder():
@@ -922,6 +994,11 @@ def _lutris_runner_label(prefix):
     return setup_ui._lutris_runner_label(prefix)
 
 
+def _bottles_runner_label(prefix):
+    """Human-readable runner for a Bottles prefix (shared with the other UI)."""
+    return setup_ui._bottles_runner_label(prefix)
+
+
 def _game_labels(values, prefix):
     names = _game_names(values, prefix)
     labels = {}
@@ -930,7 +1007,7 @@ def _game_labels(values, prefix):
         name = names.get(game_id)
         if not name:
             anonymous += 1
-            name = f"Игра без названия ({anonymous})"
+            name = f"Untitled game ({anonymous})"
         labels[game_id] = name
     return labels
 
@@ -1187,7 +1264,7 @@ def run(argv=None):
         elif level == "games":
             subtitle = "Games & Mods folders"
         elif level == "game":
-            subtitle = game_labels.get(selected_game, "Игра")
+            subtitle = game_labels.get(selected_game, "Game")
         else:
             subtitle = None
         action = choose_action(items, subtitle=subtitle)
@@ -1227,7 +1304,7 @@ def run(argv=None):
                     continue
                 games = _discovered_game_ids(values)
                 if not games:
-                    launcher.show_message("Обнаруженные игры не найдены")
+                    launcher.show_message("No discovered games found")
                     continue
                 game_labels = _game_labels(values, prefix)
                 game_items = _game_menu_items(game_labels)
@@ -1246,5 +1323,5 @@ def run(argv=None):
                 game_values,
                 selected_game,
                 action,
-                game_labels.get(selected_game, "игра"),
+                game_labels.get(selected_game, "game"),
             )

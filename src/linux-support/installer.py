@@ -33,6 +33,18 @@ STEAM_DIR_REL = Path("pfx") / "drive_c" / "Program Files (x86)" / "Steam"
 STEAM_CONFIG_REL = STEAM_DIR_REL / "config" / "libraryfolders.vdf"
 
 
+def _wine_root(prefix):
+    return filesystem.wine_root(prefix)
+
+
+def _steam_dir(prefix):
+    return _wine_root(prefix) / "drive_c" / "Program Files (x86)" / "Steam"
+
+
+def _steam_config(prefix):
+    return _steam_dir(prefix) / "config" / "libraryfolders.vdf"
+
+
 def _sha256(path):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -46,7 +58,7 @@ def _wine_path(prefix, host_path):
     prefix = Path(prefix)
     host = Path(host_path).resolve()
     best = None
-    dosdevices = prefix / "pfx" / "dosdevices"
+    dosdevices = _wine_root(prefix) / "dosdevices"
     if not dosdevices.is_dir():
         return None
     for link in dosdevices.iterdir():
@@ -72,7 +84,9 @@ def _wine_drive(prefix, host_path):
 
 
 def _running_vortex(prefix):
-    needle = str(prefix / "pfx")
+    # Proton/UMU prefixes keep the Wine tree under pfx/; classic Bottles
+    # bottles are Wine prefixes with drive_c directly at the prefix root.
+    needles = (str(prefix / "pfx"), str(prefix))
     hits = []
     proc_root = Path("/proc")
     for entry in proc_root.iterdir():
@@ -83,7 +97,7 @@ def _running_vortex(prefix):
         except OSError:
             continue
         cmdline = cmdline.replace("\0", " ").strip()
-        if "Vortex.exe" in cmdline and needle in cmdline:
+        if "Vortex.exe" in cmdline and any(needle in cmdline for needle in needles):
             hits.append({"pid": int(entry.name), "cmdline": cmdline[:200]})
     return hits
 
@@ -145,10 +159,10 @@ def _steam_libraries(steam_root=None):
 
 def _steam_library_state(prefix):
     prefix = Path(prefix).expanduser().resolve()
-    config = prefix / STEAM_CONFIG_REL
+    config = _steam_config(prefix)
     state = {
-        "steam_dir": str(prefix / STEAM_DIR_REL),
-        "steam_installed": (prefix / STEAM_DIR_REL).is_dir(),
+        "steam_dir": str(_steam_dir(prefix)),
+        "steam_installed": _steam_dir(prefix).is_dir(),
         "config": str(config),
         "config_present": config.is_file(),
         "libraries": [],
@@ -183,11 +197,13 @@ def ensure_steam_library(prefix, steam_root=None, dry_run=False):
     """
     prefix = Path(prefix).expanduser().resolve()
     state = _steam_library_state(prefix)
-    if not state["steam_installed"]:
+    if not state["steam_installed"] and not extension_installer._is_bottles_prefix(prefix):
+        # Classic Bottles prefixes have no Steam directory at all; the stub
+        # below creates it so Vortex's Steam plugin can find host libraries.
         state["action"] = "skipped_no_steam"
         return state
     if state["config_present"]:
-        if _libraryfolders_paths_resolvable(prefix, prefix / STEAM_CONFIG_REL):
+        if _libraryfolders_paths_resolvable(prefix, _steam_config(prefix)):
             state["action"] = "present"
             return state
         state["broken_library_paths"] = list(state.get("libraries") or [])
@@ -217,8 +233,9 @@ def ensure_steam_library(prefix, steam_root=None, dry_run=False):
     if dry_run:
         return state
 
-    config = prefix / STEAM_CONFIG_REL
+    config = _steam_config(prefix)
     config.parent.mkdir(parents=True, exist_ok=True)
+    (_steam_dir(prefix) / "steamapps").mkdir(parents=True, exist_ok=True)
     tempfiles.cleanup_orphaned_files(config.parent, ".libraryfolders-")
     descriptor, temp_path = tempfile.mkstemp(
         prefix=f".libraryfolders-{os.getpid()}-", suffix=".tmp", dir=str(config.parent)
@@ -231,6 +248,8 @@ def ensure_steam_library(prefix, steam_root=None, dry_run=False):
         if os.path.exists(temp_path):
             os.unlink(temp_path)
     state["libraries"] = wine_paths
+    state["steam_installed"] = True
+    state["config_present"] = True
     return state
 
 
@@ -245,10 +264,13 @@ def installed_state(prefix, source):
     existing_lutris = extension_installer._read_installed_file(
         target, extension_installer.LUTRIS_DISCOVERY_FILE
     )
+    existing_bottles = extension_installer._read_installed_file(
+        target, extension_installer.BOTTLES_DISCOVERY_FILE
+    )
     try:
         source_dir, source_bytes = extension_installer._read_source_package(
             source, prefix, existing_host=existing_host, existing_heroic=existing_heroic,
-            existing_lutris=existing_lutris,
+            existing_lutris=existing_lutris, existing_bottles=existing_bottles,
         )
     except extension_installer.HostMapRepairError as exc:
         return {
@@ -300,6 +322,11 @@ def installed_state(prefix, source):
     if lutris_path.is_symlink() or (lutris_path.exists() and not lutris_path.is_file()):
         result["status"] = "invalid_managed_file"
         result["invalid_managed_file"] = str(lutris_path)
+        return result
+    bottles_path = target / extension_installer.BOTTLES_DISCOVERY_FILE
+    if bottles_path.is_symlink() or (bottles_path.exists() and not bottles_path.is_file()):
+        result["status"] = "invalid_managed_file"
+        result["invalid_managed_file"] = str(bottles_path)
         return result
 
     for name in source_bytes:
@@ -366,13 +393,20 @@ def deploy_state(prefix, steam_root=None):
 
 def detect(prefix_path):
     prefix = Path(prefix_path).expanduser().resolve(strict=True)
+    # Both layouts are valid Wine prefixes here: Proton/UMU keep the tree
+    # under pfx/, classic Bottles bottles keep drive_c at the root.
+    wine_root = _wine_root(prefix)
     result = {
         "prefix": str(prefix),
-        "is_proton_prefix": (prefix / "pfx" / "drive_c" / "users").is_dir(),
+        "is_proton_prefix": (wine_root / "drive_c" / "users").is_dir(),
+        # Always present: setup_ui/Manager read it for classic Bottles
+        # prefixes too (drive_c directly, no pfx/), where the early
+        # return below used to omit the key and crash the UI.
+        "running_vortex": _running_vortex(prefix),
     }
     if not result["is_proton_prefix"]:
         return result
-    vortex_exe = prefix / VORTEX_EXE_REL
+    vortex_exe = wine_root / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"
     result["vortex_exe"] = str(vortex_exe) if vortex_exe.is_file() else None
     result["vortex_installed"] = vortex_exe.is_file()
     vortex_dir, plugins_dir = extension_installer.resolve_plugin_directory(prefix)
@@ -383,7 +417,6 @@ def detect(prefix_path):
         entry.name for entry in plugins_dir.iterdir()
         if entry.name != extension_installer.EXTENSION_ID
     ) if plugins_dir.is_dir() else []
-    result["running_vortex"] = _running_vortex(prefix)
     return result
 
 
@@ -401,7 +434,7 @@ def install(
 ):
     info = detect(prefix_path)
     if not info["is_proton_prefix"]:
-        raise ValueError(f"Not a valid Vortex prefix (missing pfx/drive_c/users): {prefix_path}")
+        raise ValueError(f"Not a valid Vortex prefix (missing drive_c/users): {prefix_path}")
     if not info["vortex_installed"]:
         raise ValueError(f"Vortex.exe not found in prefix: {info['prefix']}")
     if info["running_vortex"] and not force:
@@ -481,7 +514,7 @@ def install(
 def verify(prefix_path, source, with_desktop=False, applications_dir=None):
     info = detect(prefix_path)
     if not info["is_proton_prefix"]:
-        raise ValueError(f"Not a valid Vortex prefix (missing pfx/drive_c/users): {prefix_path}")
+        raise ValueError(f"Not a valid Vortex prefix (missing drive_c/users): {prefix_path}")
     state = installed_state(prefix_path, source)
     steam_state = _steam_library_state(prefix_path)
     registry_state = registry.read_state(prefix_path)
@@ -518,7 +551,7 @@ def verify(prefix_path, source, with_desktop=False, applications_dir=None):
 def uninstall(prefix_path, with_desktop=False, applications_dir=None):
     info = detect(prefix_path)
     if not info["is_proton_prefix"]:
-        raise ValueError(f"Not a valid Vortex prefix (missing pfx/drive_c/users): {prefix_path}")
+        raise ValueError(f"Not a valid Vortex prefix (missing drive_c/users): {prefix_path}")
     if info["running_vortex"]:
         raise ValueError("Vortex is running for this prefix; close it before uninstalling")
     removed = extension_installer.remove_extension(prefix_path)
@@ -530,6 +563,23 @@ def uninstall(prefix_path, with_desktop=False, applications_dir=None):
         managed_discovery = heroic_discovery.purge_managed_data(prefix_path)
     except Exception as exc:
         managed_discovery = {"status": "error", "reason": str(exc)}
+    try:
+        # Standalone Epic owns only its ovls-epic-* manifests; purge them
+        # separately after the Heroic purge (shared AppDataPath is removed
+        # last, only when no .item remains).
+        import epic
+
+        standalone_epic_discovery = epic.purge_epic_data(prefix_path)
+    except Exception as exc:
+        standalone_epic_discovery = {"status": "error", "reason": str(exc)}
+    try:
+        # Standalone Minigalaxy owns only its ovls-minigalaxy-* registry
+        # sections; purge them separately after the Heroic purge.
+        import minigalaxy
+
+        standalone_minigalaxy_discovery = minigalaxy.purge_minigalaxy_data(prefix_path)
+    except Exception as exc:
+        standalone_minigalaxy_discovery = {"status": "error", "reason": str(exc)}
     desktop_result = (
         desktop.remove_handler(applications_dir=applications_dir)
         if with_desktop
@@ -541,6 +591,8 @@ def uninstall(prefix_path, with_desktop=False, applications_dir=None):
         "extension": removed,
         "legacy_ipc": legacy_ipc,
         "managed_discovery": managed_discovery,
+        "standalone_epic_discovery": standalone_epic_discovery,
+        "standalone_minigalaxy_discovery": standalone_minigalaxy_discovery,
         "nxm_handler": desktop_result,
         "steam_library": _steam_library_state(prefix_path),
         "vortex_registry": {"status": "kept", "key": registry.UNINSTALL_KEY},

@@ -464,6 +464,27 @@ class BackupCleanupTest(unittest.TestCase):
         self.assertTrue(empty_media.is_dir())  # not a recognized OVLS-owned name
         self.assertEqual(result["removed"], [])
 
+    def test_remove_backups_force_removes_baselines_of_other_prefixes(self):
+        # Full uninstall deletes the host copy that could restore from
+        # baselines, so force removes them even when entries remain.
+        backups_root = package.backups_root()
+        backups_root.mkdir(parents=True)
+        steam_baseline = backups_root / package.steam_shortcuts.BASELINE_NAME
+        steam_baseline.write_text(
+            json.dumps({"version": 1, "entries": {"user:1:/games/other": {"prefix": "/games/other"}}}),
+            encoding="utf-8",
+        )
+        heroic_baseline = backups_root / package.heroic_shortcuts.BASELINE_NAME
+        heroic_baseline.write_text(
+            json.dumps({"version": 1, "entries": {"k": {"app_name": "vortex"}}}),
+            encoding="utf-8",
+        )
+
+        package.remove_backups(force=True)
+
+        self.assertFalse(steam_baseline.exists())
+        self.assertFalse(heroic_baseline.exists())
+
     def test_remove_backups_drops_pending_without_baseline(self):
         backups_root = package.backups_root()
         backups_root.mkdir(parents=True)

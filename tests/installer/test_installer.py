@@ -224,6 +224,19 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(result["steam_library"]["action"], "skipped_no_steam")
         self.assertFalse(self.vdf.exists())
 
+    def test_bottles_prefix_without_steam_dir_creates_stub(self):
+        # Classic Bottles prefixes have no Steam directory at all; the stub
+        # (config + steamapps) must still be created for Steam discovery.
+        shutil.rmtree(self.steam)
+        with mock.patch.object(
+            extension_installer, "_is_bottles_prefix", return_value=True
+        ):
+            result = installer.install(str(self.prefix), str(SOURCE))
+        self.assertEqual(result["steam_library"]["action"], "created")
+        self.assertTrue(self.vdf.is_file())
+        self.assertTrue((self.steam / "steamapps").is_dir())
+        self.assertIn("Z:", self.vdf.read_text(encoding="utf-8"))
+
     def test_other_plugins_are_preserved(self):
         other = self.plugins / "some-other-extension"
         other.mkdir()

@@ -1,10 +1,10 @@
 # Known Limitations
 
-OVLS is a work in progress. Before using it, please review the following limitations.
+Before using OVLS, please review the following limitations.
 
 ## No guarantee of compatibility with all games
 
-OVLS does not guarantee that every game will work through Vortex on Linux. Some games have anti-cheat systems, launcher requirements, or other dependencies that may not function correctly under Proton. OVLS itself does not modify game files or game behavior — it only provides the Linux support layer around Vortex.
+OVLS does not guarantee that every game will work through Vortex on Linux. Some games have anti-cheat systems, launcher requirements, or other dependencies that may not function correctly under Proton. OVLS itself does not modify game files or game behavior — it only provides the Linux compatibility layer around Vortex.
 
 ## No guarantee of compatibility with all Vortex versions
 
@@ -26,7 +26,7 @@ The keyboard, touch and text-input limitations described in "Input limitations i
 
 Mod deployment requires the staging folder to be on the same filesystem volume as the game installation. Under Proton `Z:` maps to `/`, matching drive letters do not prove that home and an SD card are the same volume. OVLS offers to move the staging folder when Vortex reports deployment problems, but it does not automatically move a staging folder that already has registered mods.
 
-With `host.json` v2, staging targets for additional Steam libraries are generated from `libraryfolders.vdf` and the filesystem mount point reported by Linux `findmnt`; the Extension uses the longest matching volume anchor and stays passive when the map is invalid or the volume is unknown. A temporarily unmounted library does not create a false `verify` drift while its registration remains, but a newly added library that is unavailable cannot get a volume until its filesystem is mounted. An automatic staging move on a real SD card still needs verification on SteamOS.
+With `host.json` v2, staging targets for additional Steam libraries are generated from `libraryfolders.vdf` and the filesystem mount point reported by Linux `findmnt`; the Extension uses the longest matching volume anchor and stays passive when the map is invalid or the volume is unknown. For a Heroic, Lutris or Bottles Vortex prefix the volumes instead anchor at each Steam library itself with `<library>/VortexMods` targets (see [Staging folder](staging.md)). A temporarily unmounted library does not create a false `verify` drift while its registration remains, but a newly added library that is unavailable cannot get a volume until its filesystem is mounted. An automatic staging move on a real SD card still needs verification on SteamOS.
 
 ## OVLS is not Vortex
 
@@ -42,7 +42,7 @@ The Vortex Extension loaded inside Vortex has limited capabilities:
 
 - It can read Vortex state and notifications by polling (within an allowlist), including the deployment-failure notification
 - It does not subscribe to Vortex events (it emits `start-download-url` for NXM handoff and polls state via `onStateChange`)
-- It can dispatch `SET_MOD_INSTALL_PATH` for the staging-folder fix and `ADD_DISCOVERED_GAME` for safe Heroic and Lutris discovery matches
+- It can dispatch `SET_MOD_INSTALL_PATH` for the staging-folder fix and `ADD_DISCOVERED_GAME` for safe Heroic, Lutris and Bottles discovery matches
 - It cannot perform privileged system-level operations (it can create the staging target folder and marker for the staging fix)
 
 Some advanced mod management features may not be available through the extension alone.
@@ -103,10 +103,10 @@ OVLS detects Heroic installations read-only and can use Heroic configuration for
 - For Heroic Auto Discovery refresh, OVLS may manage only the `beforeLaunchScriptPath` field of that Heroic Vortex sideload entry, install/remove its own managed refresher script, and run a short-lived watcher while Vortex is running for that prefix. The watcher refreshes the managed `heroic-discovery.json` snapshot and OVLS-owned Epic/GOG service data; it does not modify Vortex settings, games, mods or Steam. Hook/startup failures are non-fatal and must not block Heroic launch.
 - OVLS updates the Heroic sideload entry only when its executable is the Vortex installer or the installed `Vortex.exe` belonging to that Heroic prefix. If both native and Flatpak Heroic have a matching entry, the operation is skipped as ambiguous instead of guessing.
 - For Flatpak Heroic, OVLS may add a narrow read-only Flatpak filesystem override for its data directory; it is removed on restore/uninstall.
-- Official Vortex does not automatically detect Heroic games by default. If OVLS Auto Discovery does not match a title (for example because no matching game extension is installed), add it manually in Vortex (see [Supported environment](environment.md)). OVLS 0.7.0 includes Heroic Auto Discovery (snapshot + extension apply, GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`); the snapshot-refresh hook/watcher is included in 0.7.5.
+- Official Vortex does not automatically detect Heroic games by default. If OVLS Auto Discovery does not match a title (for example because no matching game extension is installed), add it manually in Vortex (see [Supported environment](environment.md)). Heroic Auto Discovery works through a discovery snapshot plus Extension apply (GOG/Epic exact ID match, `requiredFiles`/`pathSetManually` guards, bounded skip logging, bounded retry on `no_known_games`/`no_match`), kept fresh by the snapshot-refresh hook/watcher.
 - Vortex must have a corresponding game extension for the Heroic game (e.g., a GOG or Epic game extension) for mods to be managed; it can be installed later, after which a discovery refresh picks the game up.
 - OVLS does not auto-add Heroic install directories to `host.json` volumes. Heroic handles Linux paths and same-volume staging for its games; OVLS staging fix still applies when Vortex reports a deployment problem.
-- Zoom Platform (experimental Heroic store) is not yet supported by OVLS discovery/parsing.
+- Zoom Platform (experimental Heroic store) is not supported by OVLS discovery/parsing.
 - Only native and Flatpak Heroic installations are detected. Other installation methods (AppImage, custom paths) may not be found unless they use the standard configuration directories.
 - If both native and Flatpak Heroic are installed, games from both are merged. Duplicate games (same runner and game ID) are deduplicated.
 - Heroic Auto Discovery has been validated end-to-end on a real installed title through Heroic; other titles may require a matching Vortex game extension.
@@ -122,6 +122,22 @@ OVLS detects Lutris installations read-only and can use Lutris configuration for
 - OVLS does not launch Lutris games. Vortex launches games through its own game extensions or manual game configuration.
 - Only native and Flatpak Lutris installations are detected. Steam games from Lutris are not included in the Lutris discovery snapshot (Vortex's own Steam store handles them).
 - Lutris discovery reads `pga.db` and game YAML read-only; only the OVLS-managed fields of the Vortex entry are written (see above). A missing or unreadable Lutris installation simply yields no Lutris data.
+
+## Bottles integration
+
+OVLS detects Bottles installations (native and Flatpak) read-only and can use Bottles configuration for prefix discovery and runner selection. However:
+
+- OVLS does not modify Bottles-installed games or their Wine prefixes. For a Bottles Vortex prefix, Install / Update may update the existing Bottles entry (visible name, cover, and for classic bottles the managed pre-launch hook and environment variable), and Uninstall restores those OVLS-managed fields from baselines only if you did not change them. Other games, global settings and the configured runner are never changed. OVLS never creates Bottles games or entries.
+- Bottles must be closed while OVLS changes those fields: Install / Update waits up to five minutes and is cancelled on timeout; Uninstall is blocked while Bottles runs.
+- UMU games have no Bottles `pre_script` support: a UMU Vortex prefix gets no pre-launch hook and no globalization environment variable, and a direct Bottles GUI launch uses the discovery snapshot from the last OVLS install or launch. The classic-bottle hook and the watcher refresh only the managed `bottles-discovery.json` snapshot.
+- Official Vortex does not automatically detect Bottles games by default. Vortex needs a matching game extension for the title; it can be installed later, after which a discovery refresh picks the game up.
+- Only native and Flatpak Bottles installations are detected (classic bottles and UMU games). See [Supported environment](environment.md) for the detected data locations.
+
+## Standalone Epic Games Launcher and Minigalaxy
+
+- Standalone Epic Games Launcher and Minigalaxy are discovery sources for a **Steam-managed** Vortex prefix only. For Heroic, Lutris or Bottles prefixes they are skipped entirely; they never manage a Vortex prefix themselves.
+- OVLS syncs only its own managed records (Epic `ovls-epic-*` manifests, Minigalaxy managed GOG registry entries) and removes them on uninstall. Cleanup is allowed only when the standalone source was found and read without errors, so a missing or unreadable client is never treated as "all games removed".
+- Vortex still needs a matching Epic/GOG game extension for a title, which can be installed later.
 
 ## No automatic game detection for all games
 

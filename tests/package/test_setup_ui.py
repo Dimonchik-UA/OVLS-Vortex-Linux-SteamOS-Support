@@ -544,10 +544,12 @@ class SetupUiTest(unittest.TestCase):
             setup_ui, "warn_heroic_running", side_effect=lambda *_: events.append("heroic")
         ), mock.patch.object(
             setup_ui, "warn_lutris_running", side_effect=lambda *_: events.append("lutris")
+        ), mock.patch.object(
+            setup_ui, "warn_bottles_running", side_effect=lambda *_: events.append("bottles")
         ), mock.patch.object(setup_ui.package, "uninstall", return_value=result):
             setup_ui.action_uninstall()
 
-        self.assertEqual(events, ["confirm", "steam", "heroic", "lutris"])
+        self.assertEqual(events, ["confirm", "steam", "heroic", "lutris", "bottles"])
 
     def test_uninstall_cancel_does_not_warn(self):
         self._manifest()
@@ -555,13 +557,32 @@ class SetupUiTest(unittest.TestCase):
         with mock.patch.object(setup_ui, "warn_steam_running") as steam, \
              mock.patch.object(setup_ui, "warn_heroic_running") as heroic, \
              mock.patch.object(setup_ui, "warn_lutris_running") as lutris, \
+             mock.patch.object(setup_ui, "warn_bottles_running") as bottles, \
              mock.patch.object(setup_ui.package, "uninstall") as uninstall:
             setup_ui.action_uninstall()
 
         steam.assert_not_called()
         heroic.assert_not_called()
         lutris.assert_not_called()
+        bottles.assert_not_called()
         uninstall.assert_not_called()
+
+    def test_warn_bottles_running_only_for_bottles_prefix(self):
+        import bottles_wait
+
+        with mock.patch.object(
+            setup_ui, "_is_bottles_vortex_prefix", return_value=True
+        ), mock.patch.object(bottles_wait, "bottles_running", return_value=True):
+            setup_ui.warn_bottles_running(self.prefix)
+        self.show_info.assert_called_once()
+        self.assertIn("Bottles is running", self.show_info.call_args[0][0])
+
+        self.show_info.reset_mock()
+        with mock.patch.object(
+            setup_ui, "_is_bottles_vortex_prefix", return_value=False
+        ), mock.patch.object(bottles_wait, "bottles_running", return_value=True):
+            setup_ui.warn_bottles_running(self.prefix)
+        self.show_info.assert_not_called()
 
     def test_uninstall_blocked_keeps_everything(self):
         self._manifest()
@@ -616,7 +637,17 @@ class SetupUiTest(unittest.TestCase):
         self.assertIn("kept_user_choice", text)
         self.show_info.assert_not_called()
 
+    def test_verify_without_install_shows_not_installed(self):
+        # No manifest in the temp app root: Verify must refuse before any
+        # prefix choice (and must not pin a saved prefix via _require_prefix).
+        with mock.patch.object(setup_ui.package, "verify") as verify:
+            setup_ui.action_verify()
+
+        verify.assert_not_called()
+        self.assertIn("not installed", self.show_message.call_args[0][0])
+
     def test_verify_reports_attention_required(self):
+        self._manifest()
         result = {
             "status": "attention_required",
             "prefix": str(self.prefix),
@@ -632,6 +663,7 @@ class SetupUiTest(unittest.TestCase):
         self.assertIn("copy_missing", text)
 
     def test_verify_shows_steam_shortcut_status_and_reason(self):
+        self._manifest()
         result = {
             "status": "ok",
             "prefix": str(self.prefix),
@@ -657,6 +689,7 @@ class SetupUiTest(unittest.TestCase):
         self.assertIn("Steam artwork reason: artwork_not_installed", text)
 
     def test_verify_shows_lutris_shortcut_and_hook(self):
+        self._manifest()
         result = {
             "status": "ok",
             "prefix": str(self.prefix),
@@ -680,6 +713,7 @@ class SetupUiTest(unittest.TestCase):
         self.assertNotIn("Steam shortcut:", text)
 
     def test_verify_shows_exactly_one_local_version_line(self):
+        self._manifest()
         result = {
             "status": "ok",
             "prefix": str(self.prefix),
@@ -715,6 +749,7 @@ class SetupUiTest(unittest.TestCase):
         )
 
     def test_verify_format_matches_manager(self):
+        self._manifest()
         result = {
             "status": "ok",
             "prefix": str(self.prefix),

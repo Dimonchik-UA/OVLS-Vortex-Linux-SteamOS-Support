@@ -32,13 +32,16 @@ import json
 import os
 import re
 import shutil
+import signal
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
 import core
 import desktop
 import extension_installer
+import filesystem
 import installer
 import layout
 import proton
@@ -176,7 +179,16 @@ def remove_config():
 
 
 def is_prefix(path):
-    return steam.is_vortex_prefix(path)
+    if steam.is_vortex_prefix(path):
+        return True
+    # Classic Bottles bottles are plain Wine prefixes (drive_c directly,
+    # no pfx/ tree); accept them only when Bottles itself owns the prefix,
+    # so the Proton-layout rule for every other source stays unchanged.
+    try:
+        import bottles
+        return bottles.vortex_prefix_info(path) is not None
+    except Exception:
+        return False
 
 
 def detect_prefix_candidates(explicit=None, include_generic=True):
@@ -192,9 +204,9 @@ def detect_prefix_candidates(explicit=None, include_generic=True):
     if remembered:
         candidates.append(remembered)
     candidates.append(Path.home() / "Windows" / "prefix")
-    steam_root = steam.find_steam_root()
-    if steam_root and include_generic:
-        candidates.extend(steam.find_vortex_prefixes(steam_root))
+    if include_generic:
+        for steam_install in steam.find_all_steam_roots():
+            candidates.extend(steam.find_vortex_prefixes(steam_install["root"]))
     if include_generic:
         try:
             import heroic
@@ -204,6 +216,11 @@ def detect_prefix_candidates(explicit=None, include_generic=True):
         try:
             import lutris
             candidates.extend(lutris.find_vortex_prefixes())
+        except Exception:
+            pass
+        try:
+            import bottles
+            candidates.extend(bottles.find_vortex_prefixes())
         except Exception:
             pass
     found = []
@@ -904,86 +921,87 @@ def _remove_log_files(directory, base):
 
 
 def _remove_pending_nxm_files(prefix=None):
-    """Remove OVLS pending NXM handoff files from Vortex userData dirs.
+    """Remove OVLS pending NXM handoff files from the current Vortex prefix.
 
-    These files are written by the NXM handler for the running-Vortex extension
-    handoff. They are overwritten on each use (no accumulation) but should be
-    removed on uninstall.
+    Only exact pending files in Vortex userData dirs inside ``prefix`` are
+    candidates. Never scan other prefixes, other clients, or other locations.
     """
     removed = []
+    if not prefix:
+        return removed
+
     candidates = set()
     pending_name = "ovls-pending-nxm.json"
     pending_rel = Path("pfx") / "drive_c" / "users"
-    # Common Steam compatdata and Heroic prefix locations (fallback).
-    roots = [
-        Path.home() / ".local" / "share" / "Steam" / "steamapps" / "compatdata",
-        Path.home() / ".steam" / "steam" / "steamapps" / "compatdata",
-        Path.home() / "Games" / "Heroic" / "Prefixes",
-    ]
+
+    try:
+        base = Path(prefix).expanduser()
+        prefix_root = base.resolve()
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return removed
 
     def _collect_from_prefix(prefix_path):
-        try:
-            base = Path(prefix_path).expanduser()
-        except Exception:
-            return
-        users_dirs = [base / pending_rel]
-        direct = base / "drive_c" / "users"
+        users_dirs = [prefix_path / pending_rel]
+        direct = prefix_path / "drive_c" / "users"
         if direct != users_dirs[0]:
             users_dirs.append(direct)
         for users_dir in users_dirs:
-            if not users_dir.is_dir() or users_dir.is_symlink():
+            if users_dir.is_symlink():
                 continue
             try:
-                for user_dir in users_dir.iterdir():
-                    if not user_dir.is_dir() or user_dir.is_symlink():
+                resolved_users_dir = users_dir.resolve()
+                resolved_users_dir.relative_to(prefix_root)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not resolved_users_dir.is_dir():
+                continue
+            try:
+                for user_dir in resolved_users_dir.iterdir():
+                    if user_dir.is_symlink() or not user_dir.is_dir():
                         continue
                     candidate = user_dir / "AppData" / "Roaming" / "Vortex" / pending_name
                     candidates.add(candidate)
             except OSError:
                 continue
 
-    # The prefix being uninstalled, even if Lutris metadata is already gone.
-    if prefix:
-        _collect_from_prefix(prefix)
-
-    # Best-effort Heroic discovery for custom winePrefix locations.
-    try:
-        import heroic as _heroic
-        for heroic_prefix in _heroic.find_vortex_prefixes():
-            _collect_from_prefix(heroic_prefix)
-    except Exception:
-        pass
-
-    # Best-effort Lutris discovery for custom prefix locations.
-    try:
-        import lutris as _lutris
-        for lutris_prefix in _lutris.find_vortex_prefixes():
-            _collect_from_prefix(lutris_prefix)
-    except Exception:
-        pass
-
-    for root in roots:
-        if not root.is_dir() or root.is_symlink():
-            continue
-        try:
-            for p in root.glob(f"*/pfx/drive_c/users/*/AppData/Roaming/Vortex/{pending_name}"):
-                candidates.add(p)
-        except OSError:
-            pass
+    _collect_from_prefix(base)
 
     for p in sorted(candidates, key=lambda x: str(x)):
-        try:
-            name = p.name
-        except Exception:
-            continue
-        if name != pending_name:
+        if p.name != pending_name:
             continue
         # Strict safety: exact file, no symlink, no directory, no recursive delete.
-        if p.is_symlink() or not p.is_file():
+        if p.is_symlink():
             continue
         try:
-            p.unlink()
+            resolved_p = p.resolve()
+            resolved_p.relative_to(prefix_root)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if not p.is_file():
+            continue
+
+        claim_dir = None
+        try:
+            claim_dir = Path(tempfile.mkdtemp(
+                prefix=".ovls-pending-nxm-remove-",
+                dir=str(resolved_p.parent),
+            ))
+            claimed = claim_dir / pending_name
+            os.rename(p, claimed)
+        except OSError:
+            if claim_dir is not None:
+                try:
+                    claim_dir.rmdir()
+                except OSError:
+                    pass
+            continue
+        try:
+            claimed.unlink()
             removed.append(str(p))
+        except OSError:
+            pass
+        try:
+            claim_dir.rmdir()
         except OSError:
             pass
     return removed
@@ -999,7 +1017,13 @@ def _is_owned_watcher_file(name):
         return suffix == "tmp" or (suffix.isdigit() and 1 <= int(suffix) <= proton.LOG_BACKUP_COUNT)
     if name.startswith(".watcher-launch.log.") and name.endswith(".tmp"):
         return True
-    for base in ("refresh-heroic-discovery-", "refresh-lutris-discovery-"):
+    for base in (
+        "refresh-heroic-discovery-",
+        "refresh-lutris-discovery-",
+        "refresh-bottles-discovery-",
+        "refresh-epic-discovery-",
+        "refresh-minigalaxy-discovery-",
+    ):
         if name.startswith("." + base) and name.endswith(".tmp"):
             inner = name[len("." + base):-len(".tmp")]
             if inner:
@@ -1012,6 +1036,131 @@ def _is_owned_watcher_file(name):
             if rest.endswith(suffix):
                 return len(rest) > len(suffix)
     return False
+
+
+_WATCHER_TYPES = (
+    ("refresh-heroic-discovery-", "refresh-heroic-discovery"),
+    ("refresh-lutris-discovery-", "refresh-lutris-discovery"),
+    ("refresh-bottles-discovery-", "refresh-bottles-discovery"),
+    ("refresh-epic-discovery-", "refresh-epic-discovery"),
+    ("refresh-minigalaxy-discovery-", "refresh-minigalaxy-discovery"),
+)
+
+
+def _watcher_command_for_lock(name):
+    if not name.endswith(".lock"):
+        return None
+    for base, command in _WATCHER_TYPES:
+        rest = name[len(base):] if name.startswith(base) else ""
+        if rest.endswith(".lock") and len(rest) > len(".lock"):
+            return command
+    return None
+
+
+def _cmdline_tokens(cmdline):
+    if "\0" in cmdline:
+        return [token for token in cmdline.split("\0") if token]
+    return [token for token in cmdline.strip().split() if token]
+
+
+def _arg_value(tokens, name):
+    prefix = name + "="
+    for index, token in enumerate(tokens):
+        if token == name and index + 1 < len(tokens):
+            return tokens[index + 1]
+        if token.startswith(prefix):
+            return token[len(prefix):]
+    return None
+
+
+def _has_ovls_entrypoint(tokens):
+    for index, token in enumerate(tokens):
+        if token in ("ovls", "ovls.py", "ovls.py launcher"):
+            return True
+        if os.path.basename(token) in ("ovls", "ovls.py"):
+            return True
+        if token == "-m" and index + 1 < len(tokens) and tokens[index + 1] in ("ovls", "ovls.py"):
+            return True
+        if token in ("ovls", "ovls.py") and index + 1 < len(tokens) and tokens[index + 1] == "launcher":
+            return True
+    return False
+
+
+def _matches_ovls_watcher(pid, command, target, start_time):
+    if pid <= 0 or pid == os.getpid() or start_time is None or start_time < 0:
+        return False
+    try:
+        import heroic_watcher
+        if heroic_watcher._proc_start_time(pid) != start_time:
+            return False
+    except Exception:
+        return False
+
+    try:
+        raw_cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return False
+    tokens = _cmdline_tokens(raw_cmdline)
+    if not tokens or not _has_ovls_entrypoint(tokens) or command not in tokens or "--watch" not in tokens:
+        return False
+    prefix_arg = _arg_value(tokens, "--prefix")
+    if prefix_arg is None:
+        return False
+    try:
+        prefix_path = Path(prefix_arg).expanduser().resolve()
+        target_path = Path(target).expanduser().resolve()
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+    return str(prefix_path) == str(target_path)
+
+
+def _kill_if_matching(pid, sig, command, target, start_time):
+    if not _matches_ovls_watcher(pid, command, target, start_time):
+        return False
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        return False
+    return True
+
+
+def _stop_prefix_watchers(prefix):
+    """Stop only verified OVLS discovery watchers for this exact prefix."""
+    stopped = []
+    state_dir = desktop.state_home() / APP_DIR
+    if not state_dir.is_dir():
+        return stopped
+    try:
+        target = str(Path(prefix).expanduser().resolve())
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return stopped
+    try:
+        entries = sorted(state_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return stopped
+    for entry in entries:
+        command = _watcher_command_for_lock(entry.name) if entry.name.endswith(".lock") else None
+        if command is None or not _is_owned_watcher_file(entry.name):
+            continue
+        try:
+            lock_fields = entry.read_text(encoding="utf-8").strip().split()
+            pid = int(lock_fields[0])
+            start_time = int(lock_fields[1]) if len(lock_fields) > 1 else None
+        except (OSError, ValueError, IndexError):
+            continue
+        if pid <= 0 or pid == os.getpid() or start_time is None:
+            continue
+        if not _kill_if_matching(pid, signal.SIGTERM, command, target, start_time):
+            continue
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if not _matches_ovls_watcher(pid, command, target, start_time):
+                break
+            time.sleep(0.05)
+        else:
+            _kill_if_matching(pid, signal.SIGKILL, command, target, start_time)
+        stopped.append(pid)
+    return stopped
 
 
 def remove_user_logs(prefix=None):
@@ -1089,7 +1238,7 @@ def _baseline_still_needed(path):
     return False
 
 
-def remove_backups(root=None):
+def remove_backups(root=None, force=False):
     """Delete OVLS backup snapshots and baselines after reporting.
 
     Recognized OVLS-owned entries: snapshot directories named with the package
@@ -1097,7 +1246,9 @@ def remove_backups(root=None):
     containing a ``heroic/`` directory), and the Steam/Heroic/Lutris baseline
     and pending files. A baseline is removed only when nothing is left to
     restore, so backups of other Vortex prefixes are kept. Unknown files in
-    ``backups/`` are kept: they are not OVLS-owned.
+    ``backups/`` are kept: they are not OVLS-owned. With ``force=True`` (full
+    uninstall, where the host copy that could restore from baselines is being
+    deleted too) baselines are removed even when they still hold entries.
     """
     root = Path(root) if root is not None else backups_root()
     removed = []
@@ -1112,7 +1263,7 @@ def remove_backups(root=None):
         steam_shortcuts.PENDING_NAME,
         heroic_shortcuts.BASELINE_NAME,
     ]
-    for module_name in ("lutris_hooks", "lutris_shortcuts"):
+    for module_name in ("lutris_hooks", "lutris_shortcuts", "bottles_artwork", "bottles_hooks", "bottles_env"):
         try:
             module = __import__(module_name)
         except Exception:
@@ -1149,9 +1300,9 @@ def remove_backups(root=None):
             if entry.name == steam_shortcuts.PENDING_NAME:
                 # A pending restore is only useful while a Steam baseline exists.
                 baseline_file = root / steam_shortcuts.BASELINE_NAME
-                if _baseline_still_needed(entry) and _baseline_still_needed(baseline_file):
+                if not force and _baseline_still_needed(entry) and _baseline_still_needed(baseline_file):
                     continue
-            elif _baseline_still_needed(entry):
+            elif not force and _baseline_still_needed(entry):
                 continue
         try:
             if entry.is_dir():
@@ -1226,15 +1377,30 @@ def _remove_owned_temp_files():
 
 
 def _remove_owned_probe_files():
-    """Remove only diagnostic probes with OVLS names and expected contents."""
+    """Remove diagnostic probes proven to belong to OVLS.
+
+    Covers legacy hardcoded probe names (same name/type/content proof as
+    before) in OVLS directories and Steam roots, plus unique-named probes
+    recorded in the diagnostic registry at creation time (crash leftovers
+    in Steam roots and arbitrary ``check-fs`` paths), which are removed
+    only when their recorded device/inode still matches.
+    """
     removed = []
-    directories = (
+    directories = [
         app_root(),
         desktop.data_home(),
         desktop.config_home(),
         desktop.state_home(),
-    )
+    ]
+    try:
+        for install in steam.find_all_steam_roots():
+            root = install.get("root") if isinstance(install, dict) else None
+            if root:
+                directories.append(Path(root))
+    except Exception:
+        pass
     for directory in directories:
+        directory = Path(directory)
         case_dir = directory / ".ovls_case_test"
         if case_dir.is_dir() and not case_dir.is_symlink():
             try:
@@ -1254,6 +1420,40 @@ def _remove_owned_probe_files():
                 removed.append(str(path))
             except OSError:
                 pass
+    try:
+        removed.extend(filesystem.cleanup_recorded_probes())
+    except Exception:
+        pass
+    return removed
+
+
+def _remove_refresher_scripts():
+    """Remove OVLS refresher scripts from the data bin directory.
+
+    The hooks' own restore removes its script only when its baseline
+    empties; a full uninstall deletes the host copy, so leftover scripts
+    of other integrations are removed here as OVLS-owned files.
+    """
+    removed = []
+    bin_dir = desktop.data_home() / APP_DIR / "bin"
+    names = []
+    for module_name, attr in (
+        ("heroic_hooks", "REFRESHER_SCRIPT_NAME"),
+        ("lutris_hooks", "SCRIPT_NAME"),
+        ("bottles_hooks", "SCRIPT_NAME"),
+    ):
+        try:
+            names.append(getattr(__import__(module_name), attr))
+        except Exception:
+            continue
+    for name in names:
+        path = bin_dir / name
+        if path.is_file() and not path.is_symlink():
+            try:
+                path.unlink()
+                removed.append(str(path))
+            except OSError:
+                pass
     return removed
 
 
@@ -1263,6 +1463,12 @@ def _remove_registry_backups(prefix):
     if not prefix:
         return removed
     system_reg = Path(prefix) / "pfx" / "system.reg"
+    if not system_reg.is_file():
+        # Plain Wine prefixes (classic Bottles bottles) keep system.reg at
+        # the prefix root instead of under pfx/.
+        direct_reg = Path(prefix) / "system.reg"
+        if direct_reg.is_file():
+            system_reg = direct_reg
     backup = system_reg.with_name(system_reg.name + ".ovls-backup")
     if backup.is_file() and not backup.is_symlink():
         try:
@@ -1314,8 +1520,19 @@ def _is_lutris_vortex_prefix(prefix):
         return False
 
 
+def _is_bottles_vortex_prefix(prefix):
+    """True when prefix is a Bottles-managed Vortex prefix."""
+    if not prefix:
+        return False
+    try:
+        import bottles
+        return bottles.vortex_prefix_info(prefix) is not None
+    except Exception:
+        return False
+
+
 def _prefix_kind(prefix):
-    """Classify a Vortex prefix: 'heroic', 'lutris' or 'steam'."""
+    """Classify a Vortex prefix: 'heroic', 'lutris', 'bottles' or 'steam'."""
     if _is_heroic_vortex_prefix(prefix):
         return "heroic"
     if prefix and steam_shortcuts.appid_from_prefix(prefix) is not None:
@@ -1323,6 +1540,8 @@ def _prefix_kind(prefix):
         return "steam"
     if _is_lutris_vortex_prefix(prefix):
         return "lutris"
+    if _is_bottles_vortex_prefix(prefix):
+        return "bottles"
     return "steam"
 
 
@@ -1432,6 +1651,7 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
     prefix_kind = _prefix_kind(target_prefix)
     heroic_prefix = prefix_kind == "heroic"
     lutris_prefix = prefix_kind == "lutris"
+    bottles_prefix = prefix_kind == "bottles"
     steam_managed = steam_shortcuts.appid_from_prefix(target_prefix) is not None
     steam_wait = prefix_kind == "steam" and steam_managed
     if not dry_run and steam_wait and not steam_shortcuts.wait_until_closed():
@@ -1507,6 +1727,9 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         elif lutris_prefix:
             steam_shortcut = {"status": "skipped", "reason": "managed_by_lutris", "appid": None}
             heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
+        elif bottles_prefix:
+            steam_shortcut = {"status": "skipped", "reason": "managed_by_bottles", "appid": None}
+            heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
         else:
             try:
                 steam_shortcut = steam_shortcuts.integrate(
@@ -1541,6 +1764,19 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         except Exception:
             pass
     installed_ext = _find_extension_dir(root) or package_ext
+
+    def _rollback_shared_copy():
+        """Undo this call's copy_tree; never remove a self-refresh copy."""
+        if same:
+            return False
+        if copy_result.get("backup"):
+            _restore_app(root, Path(copy_result["backup"]))
+            return True
+        if not copy_result.get("previous"):
+            remove_copy(root)
+            return True
+        return False
+
     try:
         install_result = installer.install(
             str(target_prefix),
@@ -1548,6 +1784,40 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             backup_root=_backup_root(stamp),
             with_desktop=False,
         )
+        if install_result.get("status") != "ok":
+            # installer.install reports a refused Extension by return value,
+            # not by exception. Roll the shared copy back and stop before
+            # the handler or any later component changes further state.
+            rolled_back = _rollback_shared_copy()
+            skipped = {"status": "skipped", "reason": "extension_attention_required"}
+            return {
+                "status": install_result.get("status", "attention_required"),
+                "prefix": str(target_prefix),
+                "prefix_kind": prefix_kind,
+                "copy": {**copy_result, "rolled_back": rolled_back},
+                "installation": install_result,
+                "nxm_handler": dict(skipped),
+                "shortcuts": {
+                    **skipped,
+                    "installed_code": str(root / OVLS_PY),
+                    "written": [],
+                    "would_write": [],
+                    "skipped": [],
+                    "shortcuts": [],
+                },
+                "steam_shortcut": {**skipped, "appid": None},
+                "heroic_shortcut": {**skipped, "app_name": None},
+                "heroic_discovery_snapshot": dict(skipped),
+                "lutris_discovery_snapshot": dict(skipped),
+                "bottles_discovery_snapshot": dict(skipped),
+                "epic_managed_discovery": dict(skipped),
+                "minigalaxy_managed_discovery": dict(skipped),
+                "lutris_prelaunch": dict(skipped),
+                "lutris_shortcut": dict(skipped),
+                "bottles_artwork": {**skipped, "entries": []},
+                "bottles_prelaunch": dict(skipped),
+                "bottles_env": {**skipped, "entries": []},
+            }
         handler = desktop.install_handler(
             str(target_prefix),
             str(package),
@@ -1563,11 +1833,7 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
                 f"unsafe={state['unsafe']})"
             )
     except Exception:
-        if not same:
-            if copy_result.get("backup"):
-                _restore_app(root, Path(copy_result["backup"]))
-            elif not copy_result.get("previous"):
-                remove_copy(root)
+        _rollback_shared_copy()
         raise
     try:
         shortcut_result = shortcuts.install()
@@ -1594,6 +1860,9 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
             }
     elif lutris_prefix:
         steam_shortcut = {"status": "skipped", "reason": "managed_by_lutris", "appid": None}
+        heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
+    elif bottles_prefix:
+        steam_shortcut = {"status": "skipped", "reason": "managed_by_bottles", "appid": None}
         heroic_shortcut = {"status": "skipped", "reason": "not_applicable", "app_name": None}
     elif steam_managed:
         try:
@@ -1627,6 +1896,27 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         )
     except Exception as exc:
         lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    bottles_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        bottles_discovery_snapshot = extension_installer.refresh_bottles_snapshot(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        bottles_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    epic_managed_discovery = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        epic_managed_discovery = extension_installer.refresh_epic_managed_games(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        epic_managed_discovery = {"status": "error", "reason": str(exc)}
+    minigalaxy_managed_discovery = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        minigalaxy_managed_discovery = extension_installer.refresh_minigalaxy_managed_games(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        minigalaxy_managed_discovery = {"status": "error", "reason": str(exc)}
     lutris_prelaunch = {"status": "skipped", "reason": "not_attempted"}
     try:
         import lutris_hooks
@@ -1639,6 +1929,26 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         lutris_shortcut = lutris_shortcuts.integrate(prefix=str(target_prefix))
     except Exception as exc:
         lutris_shortcut = {"status": "attention_required", "reason": str(exc)}
+    bottles_artwork = {"status": "skipped", "reason": "not_bottles_prefix", "entries": []}
+    if bottles_prefix:
+        try:
+            import bottles_artwork as _bottles_artwork
+            bottles_artwork = _bottles_artwork.sync_vortex_artwork(str(target_prefix))
+        except Exception as exc:
+            bottles_artwork = {"status": "attention_required", "reason": str(exc), "entries": []}
+    bottles_prelaunch = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import bottles_hooks
+        bottles_prelaunch = bottles_hooks.install(prefix=str(target_prefix))
+    except Exception as exc:
+        bottles_prelaunch = {"status": "attention_required", "reason": str(exc)}
+    bottles_env = {"status": "skipped", "reason": "not_bottles_prefix", "entries": []}
+    if bottles_prefix:
+        try:
+            import bottles_env as _bottles_env
+            bottles_env = _bottles_env.install(prefix=str(target_prefix))
+        except Exception as exc:
+            bottles_env = {"status": "attention_required", "reason": str(exc), "entries": []}
     return {
         "status": install_result.get("status", "ok"),
         "prefix": str(target_prefix),
@@ -1651,8 +1961,14 @@ def install(package_root=None, prefix=None, dry_run=False, update=False):
         "heroic_shortcut": heroic_shortcut,
         "heroic_discovery_snapshot": heroic_discovery_snapshot,
         "lutris_discovery_snapshot": lutris_discovery_snapshot,
+        "bottles_discovery_snapshot": bottles_discovery_snapshot,
+        "epic_managed_discovery": epic_managed_discovery,
+        "minigalaxy_managed_discovery": minigalaxy_managed_discovery,
         "lutris_prelaunch": lutris_prelaunch,
         "lutris_shortcut": lutris_shortcut,
+        "bottles_artwork": bottles_artwork,
+        "bottles_prelaunch": bottles_prelaunch,
+        "bottles_env": bottles_env,
     }
 
 
@@ -1663,6 +1979,7 @@ def verify(prefix=None):
     prefix_kind = _prefix_kind(target_prefix) if target_prefix else "steam"
     heroic_prefix = prefix_kind == "heroic"
     lutris_prefix = prefix_kind == "lutris"
+    bottles_prefix = prefix_kind == "bottles"
     steam_managed = (
         steam_shortcuts.appid_from_prefix(target_prefix) is not None
         or load_steam_shortcut_appid() is not None
@@ -1676,6 +1993,9 @@ def verify(prefix=None):
             heroic_shortcut_state = {"status": "attention_required", "reason": str(exc), "app_name": None}
     elif lutris_prefix:
         steam_shortcut_state = {"status": "skipped", "reason": "managed_by_lutris", "appid": None}
+        heroic_shortcut_state = {"status": "skipped", "reason": "not_applicable", "app_name": None}
+    elif bottles_prefix:
+        steam_shortcut_state = {"status": "skipped", "reason": "managed_by_bottles", "appid": None}
         heroic_shortcut_state = {"status": "skipped", "reason": "not_applicable", "app_name": None}
     elif steam_managed:
         try:
@@ -1742,6 +2062,27 @@ def verify(prefix=None):
         )
     except Exception as exc:
         lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    bottles_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        bottles_discovery_snapshot = extension_installer.refresh_bottles_snapshot(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        bottles_discovery_snapshot = {"status": "error", "reason": str(exc)}
+    epic_managed_discovery = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        epic_managed_discovery = extension_installer.refresh_epic_managed_games(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        epic_managed_discovery = {"status": "error", "reason": str(exc)}
+    minigalaxy_managed_discovery = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        minigalaxy_managed_discovery = extension_installer.refresh_minigalaxy_managed_games(
+            str(target_prefix)
+        )
+    except Exception as exc:
+        minigalaxy_managed_discovery = {"status": "error", "reason": str(exc)}
     lutris_prelaunch = {"status": "skipped", "reason": "not_attempted"}
     try:
         import lutris_hooks
@@ -1754,6 +2095,26 @@ def verify(prefix=None):
         lutris_shortcut = lutris_shortcuts.status(prefix=str(target_prefix))
     except Exception as exc:
         lutris_shortcut = {"status": "attention_required", "reason": str(exc)}
+    bottles_artwork = {"status": "skipped", "reason": "not_bottles_prefix", "entries": []}
+    if bottles_prefix:
+        try:
+            import bottles_artwork as _bottles_artwork
+            bottles_artwork = _bottles_artwork.status(str(target_prefix))
+        except Exception as exc:
+            bottles_artwork = {"status": "attention_required", "reason": str(exc), "entries": []}
+    bottles_prelaunch = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import bottles_hooks
+        bottles_prelaunch = bottles_hooks.status(prefix=str(target_prefix))
+    except Exception as exc:
+        bottles_prelaunch = {"status": "attention_required", "reason": str(exc)}
+    bottles_env = {"status": "skipped", "reason": "not_bottles_prefix", "entries": []}
+    if bottles_prefix:
+        try:
+            import bottles_env as _bottles_env
+            bottles_env = _bottles_env.status(prefix=str(target_prefix))
+        except Exception as exc:
+            bottles_env = {"status": "attention_required", "reason": str(exc), "entries": []}
 
     if heroic_prefix:
         relevant_shortcut_ok = heroic_shortcut_state["status"] != "attention_required"
@@ -1761,6 +2122,13 @@ def verify(prefix=None):
         relevant_shortcut_ok = (
             lutris_prelaunch.get("status") != "attention_required"
             and lutris_shortcut.get("status") != "attention_required"
+        )
+    elif bottles_prefix:
+        relevant_shortcut_ok = (
+            steam_shortcut_state["status"] != "attention_required"
+            and bottles_artwork.get("status") != "attention_required"
+            and bottles_prelaunch.get("status") != "attention_required"
+            and bottles_env.get("status") != "attention_required"
         )
     else:
         relevant_shortcut_ok = steam_shortcut_state["status"] != "attention_required"
@@ -1783,12 +2151,25 @@ def verify(prefix=None):
         "installation": installed,
         "heroic_discovery_snapshot": heroic_discovery_snapshot,
         "lutris_discovery_snapshot": lutris_discovery_snapshot,
+        "bottles_discovery_snapshot": bottles_discovery_snapshot,
+        "epic_managed_discovery": epic_managed_discovery,
+        "minigalaxy_managed_discovery": minigalaxy_managed_discovery,
         "lutris_prelaunch": lutris_prelaunch,
         "lutris_shortcut": lutris_shortcut,
+        "bottles_artwork": bottles_artwork,
+        "bottles_prelaunch": bottles_prelaunch,
+        "bottles_env": bottles_env,
     }
 
 
-def uninstall(prefix=None):
+def uninstall(prefix=None, keep_shared=False):
+    """Uninstall OVLS from one prefix.
+
+    With ``keep_shared=True`` (Manager prefix change) only the old prefix
+    integration is restored/removed; the installed copy, saved config,
+    backups, desktop shortcuts, logs and NXM handler are kept so the same
+    running copy can immediately install into the new prefix or roll back.
+    """
     target_prefix = detect_prefix(prefix)
     if target_prefix is None:
         return {
@@ -1814,6 +2195,7 @@ def uninstall(prefix=None):
     prefix_kind = _prefix_kind(target_prefix)
     heroic_prefix = prefix_kind == "heroic"
     lutris_prefix = prefix_kind == "lutris"
+    bottles_prefix = prefix_kind == "bottles"
     steam_managed = steam_shortcuts.appid_from_prefix(target_prefix) is not None
     # Wait for Lutris whenever its entry may be restored (the restore below
     # runs for any Lutris-managed prefix, even when Steam owns the shortcut).
@@ -1856,6 +2238,24 @@ def uninstall(prefix=None):
         lutris_shortcut_restore = lutris_shortcuts.restore(prefix=str(target_prefix))
     except Exception as exc:
         lutris_shortcut_restore = {"status": "attention_required", "reason": str(exc)}
+    bottles_artwork_restore = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import bottles_artwork as _bottles_artwork
+        bottles_artwork_restore = _bottles_artwork.restore_vortex_artwork(str(target_prefix))
+    except Exception as exc:
+        bottles_artwork_restore = {"status": "attention_required", "reason": str(exc)}
+    bottles_prelaunch_restore = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import bottles_hooks
+        bottles_prelaunch_restore = bottles_hooks.restore(prefix=str(target_prefix))
+    except Exception as exc:
+        bottles_prelaunch_restore = {"status": "attention_required", "reason": str(exc)}
+    bottles_env_restore = {"status": "skipped", "reason": "not_attempted"}
+    try:
+        import bottles_env as _bottles_env
+        bottles_env_restore = _bottles_env.restore(prefix=str(target_prefix))
+    except Exception as exc:
+        bottles_env_restore = {"status": "attention_required", "reason": str(exc)}
     if heroic_prefix:
         steam_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
         try:
@@ -1872,6 +2272,11 @@ def uninstall(prefix=None):
     elif lutris_prefix:
         # Lutris owns the library entry; nothing to restore.
         steam_restore = {"status": "skipped", "reason": "managed_by_lutris", "restored": [], "unrestored": []}
+        heroic_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
+    elif bottles_prefix:
+        # Bottles owns its entries; OVLS writes nothing into Bottles
+        # configuration, so there is nothing to restore.
+        steam_restore = {"status": "skipped", "reason": "managed_by_bottles", "restored": [], "unrestored": []}
         heroic_restore = {"status": "skipped", "reason": "not_applicable", "restored": [], "unrestored": []}
     else:
         if not steam_managed:
@@ -1921,6 +2326,24 @@ def uninstall(prefix=None):
             else {"status": "ok", "reason": None}
         )
         active_label = "Lutris"
+    elif bottles_prefix:
+        bottles_problems = [
+            restore
+            for restore in (
+                bottles_artwork_restore,
+                bottles_prelaunch_restore,
+                bottles_env_restore,
+            )
+            if restore.get("status") == "attention_required"
+        ]
+        if bottles_problems:
+            active_restore = {
+                "status": "attention_required",
+                "reason": bottles_problems[0].get("reason") or "restore_failed",
+            }
+        else:
+            active_restore = {"status": "ok", "reason": None}
+        active_label = "Bottles"
     else:
         active_restore = steam_restore
         active_label = "Steam"
@@ -1970,16 +2393,32 @@ def uninstall(prefix=None):
         "heroic_restore": heroic_restore,
         "lutris_prelaunch_restore": lutris_prelaunch_restore,
         "lutris_shortcut_restore": lutris_shortcut_restore,
+        "bottles_artwork_restore": bottles_artwork_restore,
+        "bottles_prelaunch_restore": bottles_prelaunch_restore,
+        "bottles_env_restore": bottles_env_restore,
         "unrestored": unrestored,
+        "watchers_stopped": [],
     }
+    result["watchers_stopped"] = _stop_prefix_watchers(target_prefix)
     try:
-        installed = installer.uninstall(str(target_prefix), with_desktop=True)
+        installed = installer.uninstall(
+            str(target_prefix), with_desktop=not keep_shared
+        )
     except (OSError, ValueError) as exc:
         result.update(
             status="blocked",
             reason="uninstall_failed",
             message=str(exc),
             copy_kept=True,
+        )
+        return result
+    if keep_shared:
+        result.update(
+            installation=installed,
+            shortcuts={"status": "skipped", "reason": "keep_shared"},
+            copy={"status": "kept", "app": str(app_root())},
+            logs={"status": "skipped", "reason": "keep_shared"},
+            cleanup={"status": "skipped", "reason": "keep_shared"},
         )
         return result
     result.update(
@@ -1994,12 +2433,17 @@ def uninstall(prefix=None):
         "update_cache_files": _remove_update_cache_files(),
         "temp_files": _remove_owned_temp_files(),
         "steam_temp_files": steam_shortcuts.cleanup_orphaned_temps(),
+        "heroic_temp_files": heroic_shortcuts.cleanup_orphaned_temps(),
+        "libraryfolders_temp_files": tempfiles.cleanup_orphaned_files(
+            installer._steam_config(target_prefix).parent, ".libraryfolders-"
+        ),
         "probe_files": _remove_owned_probe_files(),
         "registry_backups": _remove_registry_backups(target_prefix),
-        "backups": remove_backups(),
+        "backups": remove_backups(force=True),
+        "refresher_scripts": _remove_refresher_scripts(),
     }
-    # Best-effort: remove empty OVLS bin dir (refresher script is removed by
-    # heroic restore; the dir itself is not in manifest).
+    # Best-effort: remove empty OVLS bin dir (refresher scripts were
+    # removed in the cleanup above; the dir itself is not in manifest).
     _remove_empty_dir(desktop.data_home() / APP_DIR / "bin")
     result["empty_dirs_removed"] = {
         "data": _remove_empty_dir(desktop.data_home() / APP_DIR),

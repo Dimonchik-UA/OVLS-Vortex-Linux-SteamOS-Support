@@ -720,6 +720,73 @@ def _legacy_baseline(prefix, saved_appid):
     return None
 
 
+def _synthetic_baseline(prefix, saved_appid):
+    """Build a plain-Vortex baseline when no captured baseline exists.
+
+    Only for records byte-identical to untouched OVLS integration
+    (``desired_fields``): the synthesized original is the plain Vortex
+    shortcut (Vortex.exe inside the prefix). User-modified records stay
+    unrestored through the normal restore flow, which compares current
+    values against these synthesized originals, and artwork is only
+    removed when its hash matches the OVLS bundle.
+    """
+    identity = _target_identity(prefix, saved_appid)
+    if identity is None:
+        return None
+    path, appid, user = identity
+    try:
+        root, _trailing = parse(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    entry = _match_appid(root, appid)
+    if entry is None:
+        return None
+    for name, value in desired_fields().items():
+        if _string(entry[2], name) != value:
+            return None
+    appid_raw = _int_value(entry[2], b"appid")
+    grid, pairs = _artwork_targets(path, appid_raw)
+    artwork = {}
+    for source, artwork_path in pairs:
+        ovls_data = (
+            source.read_bytes() if source.is_file() and not source.is_symlink() else None
+        )
+        artwork[artwork_path.name] = {
+            "source": source.name,
+            "ovls_sha256": hashlib.sha256(ovls_data).hexdigest() if ovls_data else None,
+            "existed": False,
+            "value": None,
+        }
+    originals = {
+        b"AppName": b"Vortex",
+        b"Exe": b'"C:\\Program Files\\Vortex\\Vortex.exe"',
+        b"StartDir": b"C:\\Program Files\\Vortex\\",
+        b"icon": None,
+    }
+    fields = {
+        name.decode(): {
+            "present": originals.get(name) is not None,
+            "value": _encode(originals.get(name)),
+        }
+        for name in desired_fields()
+    }
+    key = _baseline_key(user, appid_raw, prefix)
+    return {
+        "version": 1,
+        "entries": {
+            key: {
+                "user": user,
+                "appid": appid_raw,
+                "prefix": str(Path(prefix).expanduser().resolve()),
+                "shortcut": str(path),
+                "grid": str(grid) if grid else None,
+                "fields": fields,
+                "artwork": artwork,
+            }
+        },
+    }
+
+
 def restore(
     prefix=None,
     saved_appid=None,
@@ -740,9 +807,13 @@ def restore(
     if baseline is None:
         baseline = _legacy_baseline(prefix, saved_appid)
         if baseline is None:
-            result["reason"] = "no_baseline"
-            return result
-        result["baseline_source"] = "backup"
+            baseline = _synthetic_baseline(prefix, saved_appid)
+            if baseline is None:
+                result["reason"] = "no_baseline"
+                return result
+            result["baseline_source"] = "synthetic"
+        else:
+            result["baseline_source"] = "backup"
     else:
         result["baseline_source"] = "file"
     key, entry = _select_baseline_entry(baseline, prefix, saved_appid)

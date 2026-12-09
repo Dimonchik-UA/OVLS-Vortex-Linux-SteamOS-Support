@@ -24,6 +24,7 @@ sys.path.insert(0, str(PROJECT / "src" / "linux-support"))
 import core  # noqa: E402
 import desktop  # noqa: E402
 import extension_installer  # noqa: E402
+import filesystem  # noqa: E402
 import installer  # noqa: E402
 import package  # noqa: E402
 import updater  # noqa: E402
@@ -174,7 +175,7 @@ class PackageTest(unittest.TestCase):
         self.assertTrue((self.app / "README.md").is_file(), "user guide must be installed")
         self.assertIn("README.md", (self.app / "MANIFEST.sha256").read_text(encoding="utf-8"))
         self.assertEqual(
-            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.9.0"
+            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0"
         )
         self.assertTrue((self.app / "install.sh").is_file())
         self.assertTrue((self.app / "src" / "linux-support" / "ovls.py").is_file())
@@ -612,6 +613,148 @@ class PackageTest(unittest.TestCase):
         self.assertFalse((self.app / "MANIFEST.sha256").exists())
         self.assertFalse((self.app / "src").exists())
 
+    def test_extension_attention_rolls_back_first_install(self):
+        attention = {
+            "status": "attention_required",
+            "extension": {"status": "invalid_managed_file"},
+        }
+        with mock.patch.object(installer, "install", return_value=attention), \
+             mock.patch.object(package.desktop, "install_handler") as handler, \
+             mock.patch.object(package.shortcuts, "install") as shortcuts_install, \
+             mock.patch.object(
+                 extension_installer, "refresh_heroic_snapshot"
+             ) as snapshot:
+            result = self._install()
+
+        self.assertEqual(result["status"], "attention_required")
+        self.assertEqual(result["installation"], attention)
+        self.assertTrue(result["copy"]["rolled_back"])
+        self.assertEqual(
+            result["nxm_handler"],
+            {"status": "skipped", "reason": "extension_attention_required"},
+        )
+        self.assertEqual(result["shortcuts"]["status"], "skipped")
+        handler.assert_not_called()
+        shortcuts_install.assert_not_called()
+        snapshot.assert_not_called()
+        self.assertFalse((self.app / "MANIFEST.sha256").exists())
+        self.assertFalse((self.app / "src").exists())
+        self.assertFalse((self.config / "ovls" / "config.json").exists())
+
+    def test_extension_attention_rolls_back_update(self):
+        self._install()
+        notes = self.app / "notes.txt"
+        notes.write_text("user file\n", encoding="utf-8")
+        manifest = (self.app / "MANIFEST.sha256").read_bytes()
+        version = (self.app / "VERSION").read_bytes()
+        original = (self.app / "src" / "linux-support" / "core.py").read_bytes()
+
+        support = self.package / "src" / "linux-support"
+        (support / "core.py").write_text(
+            (support / "core.py").read_text(encoding="utf-8") + "\n# updated\n",
+            encoding="utf-8",
+        )
+        (support / "extra.py").write_text("EXTRA = True\n", encoding="utf-8")
+
+        attention = {
+            "status": "attention_required",
+            "extension": {"status": "invalid_managed_file"},
+        }
+        with mock.patch.object(installer, "install", return_value=attention), \
+             mock.patch.object(package.desktop, "install_handler") as handler:
+            result = self._install(update=True)
+
+        self.assertEqual(result["status"], "attention_required")
+        self.assertTrue(result["copy"]["rolled_back"])
+        handler.assert_not_called()
+        self.assertEqual(
+            (self.app / "src" / "linux-support" / "core.py").read_bytes(), original
+        )
+        self.assertFalse((self.app / "src" / "linux-support" / "extra.py").exists())
+        self.assertEqual((self.app / "MANIFEST.sha256").read_bytes(), manifest)
+        self.assertEqual((self.app / "VERSION").read_bytes(), version)
+        self.assertEqual(notes.read_text(encoding="utf-8"), "user file\n")
+
+    def test_extension_attention_keeps_copy_on_self_refresh(self):
+        self._install()
+        manifest = (self.app / "MANIFEST.sha256").read_bytes()
+        config = (self.config / "ovls" / "config.json").read_bytes()
+
+        attention = {
+            "status": "attention_required",
+            "extension": {"status": "invalid_managed_file"},
+        }
+        with mock.patch.object(installer, "install", return_value=attention), \
+             mock.patch.object(package.desktop, "install_handler") as handler, \
+             mock.patch.object(package.shortcuts, "install") as shortcuts_install:
+            result = package.install(
+                package_root=str(self.app), prefix=str(self.prefix), update=True
+            )
+
+        self.assertEqual(result["status"], "attention_required")
+        self.assertFalse(result["copy"]["rolled_back"])
+        handler.assert_not_called()
+        shortcuts_install.assert_not_called()
+        self.assertEqual((self.app / "MANIFEST.sha256").read_bytes(), manifest)
+        self.assertEqual((self.config / "ovls" / "config.json").read_bytes(), config)
+
+    def test_real_extension_refusal_rolls_back_shared_copy(self):
+        self._install()
+        target = self._extension_target()
+        info_before = (target / "info.json").read_bytes()
+        host = target / extension_installer.HOST_FILE
+        host.unlink()
+        host.mkdir()
+
+        manifest = (self.app / "MANIFEST.sha256").read_bytes()
+        original = (self.app / "src" / "linux-support" / "core.py").read_bytes()
+        support = self.package / "src" / "linux-support"
+        (support / "core.py").write_text(
+            (support / "core.py").read_text(encoding="utf-8") + "\n# updated\n",
+            encoding="utf-8",
+        )
+        (support / "extra.py").write_text("EXTRA = True\n", encoding="utf-8")
+
+        with mock.patch.object(package.desktop, "install_handler") as handler:
+            result = self._install(update=True)
+
+        self.assertEqual(result["status"], "attention_required")
+        self.assertEqual(
+            result["installation"]["extension"]["status"], "invalid_host_file"
+        )
+        self.assertTrue(result["copy"]["rolled_back"])
+        handler.assert_not_called()
+        self.assertEqual(
+            (self.app / "src" / "linux-support" / "core.py").read_bytes(), original
+        )
+        self.assertFalse((self.app / "src" / "linux-support" / "extra.py").exists())
+        self.assertEqual((self.app / "MANIFEST.sha256").read_bytes(), manifest)
+        self.assertEqual((target / "info.json").read_bytes(), info_before)
+
+    def test_extension_refusal_dry_run_writes_nothing(self):
+        self._install()
+        target = self._extension_target()
+        host = target / extension_installer.HOST_FILE
+        host.unlink()
+        host.mkdir()
+
+        manifest = (self.app / "MANIFEST.sha256").read_bytes()
+        config = (self.config / "ovls" / "config.json").read_bytes()
+        core = (self.app / "src" / "linux-support" / "core.py").read_bytes()
+
+        result = self._install(update=True, dry_run=True)
+
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["status"], "attention_required")
+        self.assertEqual(
+            result["installation"]["extension"]["status"], "invalid_host_file"
+        )
+        self.assertEqual((self.app / "MANIFEST.sha256").read_bytes(), manifest)
+        self.assertEqual((self.config / "ovls" / "config.json").read_bytes(), config)
+        self.assertEqual(
+            (self.app / "src" / "linux-support" / "core.py").read_bytes(), core
+        )
+
     def test_uninstall_keeps_user_files_and_removes_own_backups(self):
         self._install()
         notes = self.app / "notes.txt"
@@ -829,9 +972,9 @@ class PackageTest(unittest.TestCase):
         self._install()
         core_file = self.package / "src" / "linux-support" / "core.py"
         original = core_file.read_text(encoding="utf-8")
-        self.assertIn('VERSION = "0.9.0"', original)
+        self.assertIn('VERSION = "1.0.0"', original)
         core_file.write_text(
-            original.replace('VERSION = "0.9.0"', 'VERSION = "0.3.1"'),
+            original.replace('VERSION = "1.0.0"', 'VERSION = "0.3.1"'),
             encoding="utf-8",
         )
 
@@ -858,7 +1001,7 @@ class PackageTest(unittest.TestCase):
                 self._install(update=True)
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
-        self.assertEqual(updater.current_local_version(), "0.9.0")
+        self.assertEqual(updater.current_local_version(), "1.0.0")
 
     def test_install_fails_when_post_install_verification_fails(self):
         self._install()
@@ -866,7 +1009,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -909,7 +1052,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "updated")
         self.assertEqual(result["copy"]["changed"], [])
         self.assertEqual(result["copy"]["stale"], [])
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "0.9.0")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
         self.assertTrue((self.app / "MANIFEST.sha256").is_file())
 
     def test_repeated_update_of_same_version_is_still_idempotent(self):
@@ -927,7 +1070,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -938,7 +1081,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
         self.assertIn(
-            'VERSION = "0.9.0"',
+            'VERSION = "1.0.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -948,7 +1091,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -959,7 +1102,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertFalse((self.app / "VERSION").exists())
         self.assertIn(
-            'VERSION = "0.9.0"',
+            'VERSION = "1.0.0"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -969,7 +1112,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "0.9.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -989,8 +1132,8 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual(state["status"], "ok")
         self.assertEqual(state["version_status"], "ok")
-        self.assertEqual(state["version"], "0.9.0")
-        self.assertEqual(state["expected_version"], "0.9.0")
+        self.assertEqual(state["version"], "1.0.0")
+        self.assertEqual(state["expected_version"], "1.0.0")
 
     def test_manifest_status_rejects_outdated_version(self):
         self._install()
@@ -1034,14 +1177,17 @@ class PackageTest(unittest.TestCase):
         (self.app / "VERSION").write_text("0.0.1\n", encoding="utf-8")
 
         with mock.patch.object(package, "copy_tree", side_effect=AssertionError("copy_tree called")), \
-                mock.patch.object(package.installer, "install", return_value={"status": "unchanged"}), \
+                mock.patch.object(
+                    package.installer, "install",
+                    return_value={"status": "ok", "extension": {"status": "unchanged"}},
+                ), \
                 mock.patch.object(package.desktop, "install_handler", return_value={"status": "unchanged"}):
             result = package.install(
                 package_root=str(self.app), prefix=str(self.prefix), update=True
             )
 
         self.assertEqual(result["copy"]["status"], "unchanged")
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "0.9.0\n")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "1.0.0\n")
         self.assertEqual(package.manifest_status()["status"], "ok")
 
     def test_self_refresh_dry_run_with_stale_version_writes_nothing(self):
@@ -1064,7 +1210,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "would_update")
         self.assertEqual(
             result["copy"]["version_repair"],
-            {"current": "0.0.1", "expected": "0.9.0"},
+            {"current": "0.0.1", "expected": "1.0.0"},
         )
 
     def test_failed_chmod_removes_already_copied_file(self):
@@ -1093,7 +1239,7 @@ class PackageTest(unittest.TestCase):
     def test_manifest_status_rejects_version_symlink_and_update_replaces_it(self):
         self._install()
         target = self.app / "version-target"
-        target.write_text("0.9.0\n", encoding="utf-8")
+        target.write_text("1.0.0\n", encoding="utf-8")
         version = self.app / "VERSION"
         version.unlink()
         version.symlink_to(target)
@@ -1105,7 +1251,7 @@ class PackageTest(unittest.TestCase):
         self._install(update=True)
 
         self.assertFalse(version.is_symlink())
-        self.assertEqual(version.read_text(encoding="utf-8"), "0.9.0\n")
+        self.assertEqual(version.read_text(encoding="utf-8"), "1.0.0\n")
 
     def test_manifest_status_rejects_conflicting_core_versions(self):
         self._install()
@@ -1270,6 +1416,74 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(repeated["status"], "blocked")
         self.assertEqual(repeated["reason"], "ovls_not_installed")
         self.assertTrue(notes.is_file())
+
+    def test_uninstall_removes_recorded_probes_in_steam_root(self):
+        self._install()
+        case_dir, _ = filesystem._create_case_probe(str(self.steam_root))
+        src, dst, _ = filesystem._create_hardlink_probes(str(self.steam_root))
+        os.link(src, dst)
+        legacy_src = self.steam_root / ".ovls_hardlink_src"
+        legacy_src.write_bytes(b"test")
+        legacy_foreign = self.steam_root / ".ovls_hardlink_dst"
+        legacy_foreign.write_bytes(b"keepme")
+        foreign = self.steam_root / "keep.txt"
+        foreign.write_text("keep", encoding="utf-8")
+        registry = filesystem.diagnostic_probe_registry_path()
+        self.assertTrue(registry.is_file())
+
+        result = package.uninstall(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok", result)
+        probe_removed = result["cleanup"]["probe_files"]
+        for path in (case_dir, src, dst, str(legacy_src)):
+            self.assertIn(os.path.abspath(path), probe_removed)
+            self.assertFalse(Path(path).exists(), path)
+        self.assertEqual(legacy_foreign.read_bytes(), b"keepme")
+        self.assertEqual(foreign.read_text(encoding="utf-8"), "keep")
+        self.assertFalse(registry.exists())
+
+    def test_uninstall_removes_recorded_probes_from_arbitrary_path(self):
+        self._install()
+        arbitrary = self.root / "arbitrary-check"
+        arbitrary.mkdir()
+        case_dir, _ = filesystem._create_case_probe(str(arbitrary))
+        src, dst, _ = filesystem._create_hardlink_probes(str(arbitrary))
+        os.link(src, dst)
+        foreign_same_name = arbitrary / ".ovls_hardlink_src"
+        foreign_same_name.write_bytes(b"user")
+        foreign_other = arbitrary / "notes.txt"
+        foreign_other.write_text("keep", encoding="utf-8")
+
+        result = package.uninstall(prefix=str(self.prefix))
+
+        self.assertEqual(result["status"], "ok", result)
+        probe_removed = result["cleanup"]["probe_files"]
+        for path in (case_dir, src, dst):
+            self.assertIn(os.path.abspath(path), probe_removed)
+            self.assertFalse(Path(path).exists(), path)
+        self.assertEqual(foreign_same_name.read_bytes(), b"user")
+        self.assertEqual(foreign_other.read_text(encoding="utf-8"), "keep")
+        self.assertFalse(filesystem.diagnostic_probe_registry_path().exists())
+
+    def test_uninstall_keep_shared_removes_prefix_integration_only(self):
+        self._install()
+        manifest = self.app / "MANIFEST.sha256"
+        config = self.config / "ovls" / "config.json"
+        desktop_file = self.apps_dir / "ovls-vortex.desktop"
+        self.assertTrue(manifest.is_file())
+        self.assertTrue(config.is_file())
+        self.assertTrue(desktop_file.is_file())
+        self.assertTrue(self._extension_target().is_dir())
+
+        result = package.uninstall(prefix=str(self.prefix), keep_shared=True)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["shortcuts"]["reason"], "keep_shared")
+        self.assertEqual(result["copy"]["status"], "kept")
+        self.assertFalse(self._extension_target().exists())
+        self.assertTrue(manifest.is_file())
+        self.assertTrue(config.is_file())
+        self.assertTrue(desktop_file.is_file())
 
 
 class SafeTargetTest(unittest.TestCase):

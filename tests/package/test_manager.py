@@ -349,10 +349,12 @@ class ManagerTest(unittest.TestCase):
             manager.setup_ui, "warn_heroic_running", side_effect=lambda *_: events.append("heroic")
         ), mock.patch.object(
             manager.setup_ui, "warn_lutris_running", side_effect=lambda *_: events.append("lutris")
+        ), mock.patch.object(
+            manager.setup_ui, "warn_bottles_running", side_effect=lambda *_: events.append("bottles")
         ), mock.patch.object(manager.package, "uninstall", return_value=result):
             manager.action_uninstall()
 
-        self.assertEqual(events, ["confirm", "steam", "heroic", "lutris"])
+        self.assertEqual(events, ["confirm", "steam", "heroic", "lutris", "bottles"])
 
     def test_uninstall_blocked_keeps_everything(self):
         result = {"status": "blocked", "message": "prefix not found; kept"}
@@ -438,89 +440,291 @@ class ManagerTest(unittest.TestCase):
             manager.action_change_prefix()
 
         self.choose_directory.assert_not_called()
+        self.confirm.assert_not_called()
         self.assertIn("Vortex is running", self.show_message.call_args[0][0])
 
     def test_change_prefix_cancel_keeps_the_saved_config(self):
-        with mock.patch.object(manager.package, "load_prefix", return_value=str(self.prefix)), \
-             mock.patch.object(manager.package, "save_prefix") as save:
+        with mock.patch.object(manager.package, "save_prefix") as save:
             self.choose_directory.return_value = None
             manager.action_change_prefix()
 
         self.choose_directory.assert_called_once_with(start=self.prefix)
+        self.confirm.assert_not_called()
         save.assert_not_called()
         self.show_info.assert_not_called()
 
-    def test_change_prefix_rolls_back_config_and_nxm_on_error(self):
+    def test_change_prefix_cancelled_by_user_keeps_everything(self):
+        self.confirm.return_value = False
         with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
-             mock.patch.object(manager.package, "load_prefix", return_value=str(self.prefix)), \
-             mock.patch.object(manager.package, "is_prefix", return_value=True), \
+             mock.patch.object(manager.package, "uninstall") as uninstall, \
+             mock.patch.object(manager.package, "install") as install, \
              mock.patch.object(manager.package, "save_prefix") as save, \
-             mock.patch.object(
-                 manager.desktop,
-                 "install_handler",
-                 side_effect=[OSError("boom"), {"status": "installed"}],
-             ) as handler:
+             mock.patch.object(manager.installer, "uninstall") as prefix_uninstall:
             self.choose_directory.return_value = self.other
             manager.action_change_prefix()
 
-        self.assertEqual(save.call_args_list[0], mock.call(self.other))
-        self.assertEqual(save.call_args_list[1], mock.call(str(self.prefix)))
-        self.assertEqual(handler.call_args_list[0][0][0], str(self.other))
-        self.assertEqual(handler.call_args_list[1][0][0], str(self.prefix))
-        self.assertIn("Prefix was not changed", self.show_message.call_args[0][0])
+        self.confirm.assert_called_once_with(
+            "To change the Vortex prefix, OVLS must be reinstalled. Reinstall?"
+        )
+        uninstall.assert_not_called()
+        prefix_uninstall.assert_not_called()
+        install.assert_not_called()
+        save.assert_not_called()
         self.show_info.assert_not_called()
+        self.show_message.assert_not_called()
 
-    def test_change_prefix_rolls_back_when_nxm_is_unregistered(self):
+    def test_change_prefix_reinstalls_into_new_prefix(self):
+        parent = mock.Mock()
         with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
-             mock.patch.object(manager.package, "load_prefix", return_value=None), \
-             mock.patch.object(manager.package, "is_prefix", return_value=True), \
-             mock.patch.object(manager.package, "save_prefix") as save, \
-             mock.patch.object(manager.package, "remove_config") as remove_config, \
-             mock.patch.object(
-                 manager.desktop,
-                 "install_handler",
-                 side_effect=[{"status": "attention_required"}, {"status": "installed"}],
-             ):
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}) as prefix_uninstall, \
+             mock.patch.object(manager.package, "install", return_value={"status": "ok"}) as install:
+            parent.attach_mock(prefix_uninstall, "uninstall")
+            parent.attach_mock(install, "install")
             self.choose_directory.return_value = self.other
             manager.action_change_prefix()
 
-        self.assertEqual(save.call_args_list[0], mock.call(self.other))
-        remove_config.assert_called_once()
-        self.assertIn("Prefix was not changed", self.show_message.call_args[0][0])
-
-    def test_change_prefix_rolls_back_when_config_save_fails(self):
-        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
-             mock.patch.object(manager.package, "load_prefix", return_value=str(self.prefix)), \
-             mock.patch.object(manager.package, "is_prefix", return_value=True), \
-             mock.patch.object(
-                 manager.package, "save_prefix", side_effect=[OSError("read-only"), None]
-             ) as save, \
-             mock.patch.object(
-                 manager.desktop, "install_handler", return_value={"status": "installed"}
-             ) as handler:
-            self.choose_directory.return_value = self.other
-            manager.action_change_prefix()
-
-        self.assertEqual(save.call_args_list[0], mock.call(self.other))
-        self.assertEqual(save.call_args_list[1], mock.call(str(self.prefix)))
-        handler.assert_called_once()
-        self.assertEqual(handler.call_args[0][0], str(self.prefix))
-        self.assertIn("Prefix was not changed", self.show_message.call_args[0][0])
-
-    def test_change_prefix_saves_when_handler_is_registered(self):
-        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
-             mock.patch.object(manager.package, "load_prefix", return_value=str(self.prefix)), \
-             mock.patch.object(manager.package, "is_prefix", return_value=True), \
-             mock.patch.object(manager.package, "save_prefix") as save, \
-             mock.patch.object(
-                 manager.desktop, "install_handler", return_value={"status": "installed"}
-             ):
-            self.choose_directory.return_value = self.other
-            manager.action_change_prefix()
-
-        save.assert_called_once_with(self.other)
+        self.assertEqual(
+            parent.mock_calls,
+            [
+                mock.call.uninstall(str(self.prefix), keep_shared=True),
+                mock.call.install(prefix=str(self.other), update=True),
+            ],
+        )
         self.show_info.assert_called_once()
         self.show_message.assert_not_called()
+
+    def test_change_prefix_refuses_when_vortex_runs_in_chosen_prefix(self):
+        def detect(prefix):
+            if str(prefix).endswith("other"):
+                return {"running_vortex": [{"pid": 123}]}
+            return {"running_vortex": []}
+
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.installer, "detect", side_effect=detect), \
+             mock.patch.object(manager.installer, "uninstall") as prefix_uninstall, \
+             mock.patch.object(manager.package, "install") as install:
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        self.confirm.assert_not_called()
+        prefix_uninstall.assert_not_called()
+        install.assert_not_called()
+        self.assertIn("selected prefix", self.show_message.call_args[0][0])
+
+    def test_change_prefix_without_previous_prefix_installs(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=None), \
+             mock.patch.object(manager.extension_installer, "is_installed") as is_installed, \
+             mock.patch.object(manager.package, "uninstall") as prefix_uninstall, \
+             mock.patch.object(manager.package, "install", return_value={"status": "ok"}) as install:
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        is_installed.assert_not_called()
+        prefix_uninstall.assert_not_called()
+        install.assert_called_once_with(prefix=str(self.other), update=True)
+        self.show_info.assert_called_once()
+
+    def test_change_prefix_same_prefix_reinstalls(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}) as prefix_uninstall, \
+             mock.patch.object(manager.package, "install", return_value={"status": "ok"}) as install:
+            self.choose_directory.return_value = self.prefix
+            manager.action_change_prefix()
+
+        prefix_uninstall.assert_called_once_with(str(self.prefix), keep_shared=True)
+        install.assert_called_once_with(prefix=str(self.prefix), update=True)
+        self.show_info.assert_called_once()
+
+    def test_change_prefix_install_attention_required_is_not_success(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}) as prefix_uninstall, \
+             mock.patch.object(
+                 manager.package,
+                 "install",
+                 side_effect=[{"status": "attention_required"}, {"status": "ok"}],
+             ) as install:
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+        text = self.show_message.call_args[0][0]
+        self.assertIn("attention_required", text)
+        self.assertIn("Rollback to the previous prefix completed.", text)
+        self.assertEqual(prefix_uninstall.call_count, 2)
+        self.assertEqual(install.call_count, 2)
+
+    def test_change_prefix_without_previous_install_skips_uninstall(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=False), \
+             mock.patch.object(manager.package, "uninstall") as prefix_uninstall, \
+             mock.patch.object(manager.package, "install", return_value={"status": "ok"}) as install:
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        prefix_uninstall.assert_not_called()
+        install.assert_called_once_with(prefix=str(self.other), update=True)
+        self.show_info.assert_called_once()
+
+    def test_change_prefix_uninstall_error_aborts_install(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", side_effect=OSError("boom")), \
+             mock.patch.object(manager.package, "install") as install:
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        install.assert_not_called()
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+        self.assertIn("was not started", self.show_message.call_args[0][0])
+
+    def test_change_prefix_uninstall_blocked_status_aborts_install(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "blocked", "reason": "steam_running"}), \
+             mock.patch.object(manager.package, "install") as install:
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        install.assert_not_called()
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+
+    def test_change_prefix_install_error_is_reported_without_success(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}), \
+             mock.patch.object(manager.package, "install", side_effect=ValueError("nope")):
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+        text = self.show_message.call_args[0][0]
+        self.assertIn("Installation into the new prefix failed:", text)
+        self.assertIn("Rollback to the previous prefix failed:", text)
+        self.assertEqual(text.count("nope"), 2)
+
+    def test_change_prefix_install_cancelled_is_reported_without_success(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}), \
+             mock.patch.object(
+                 manager.package,
+                 "install",
+                 side_effect=[
+                     {"status": "cancelled", "message": "Steam was still open"},
+                     {"status": "ok"},
+                 ],
+             ):
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+        text = self.show_message.call_args[0][0]
+        self.assertIn("Steam was still open", text)
+        self.assertIn("Rollback to the previous prefix completed.", text)
+
+    def test_change_prefix_component_attention_with_ok_top_level_rolls_back(self):
+        partial = {
+            "status": "ok",
+            "steam_shortcut": {"status": "attention_required", "reason": "write_failed"},
+        }
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}) as prefix_uninstall, \
+             mock.patch.object(
+                 manager.package, "install", side_effect=[partial, {"status": "ok"}]
+             ) as install:
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        self.assertEqual(
+            prefix_uninstall.call_args_list,
+            [
+                mock.call(str(self.prefix), keep_shared=True),
+                mock.call(str(self.other), keep_shared=True),
+            ],
+        )
+        self.assertEqual(
+            install.call_args_list,
+            [
+                mock.call(prefix=str(self.other), update=True),
+                mock.call(prefix=str(self.prefix), update=True),
+            ],
+        )
+        self.show_info.assert_not_called()
+        text = self.show_message.call_args[0][0]
+        self.assertIn("steam_shortcut: write_failed", text)
+        self.assertIn("Rollback to the previous prefix completed.", text)
+
+    def test_change_prefix_rollback_failure_shows_both_errors(self):
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(manager.extension_installer, "is_installed", return_value=True), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}), \
+             mock.patch.object(
+                 manager.package,
+                 "install",
+                 side_effect=[
+                     {"status": "attention_required", "message": "new boom"},
+                     {"status": "blocked", "message": "rollback boom"},
+                 ],
+             ):
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        self.show_info.assert_not_called()
+        self.show_message.assert_called_once()
+        text = self.show_message.call_args[0][0]
+        self.assertIn("new boom", text)
+        self.assertIn("Rollback to the previous prefix failed:", text)
+        self.assertIn("rollback boom", text)
+        self.assertNotIn("Rollback to the previous prefix completed.", text)
+
+    def test_change_prefix_steam_saved_appid_cleared_then_restored_for_rollback(self):
+        config_path = package.config_path()
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            json.dumps({"prefix": str(self.prefix), "steam_shortcut_appid": 111}) + "\n",
+            encoding="utf-8",
+        )
+        seen = []
+
+        def fake_install(prefix=None, update=True):
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+            if str(prefix) == str(self.other):
+                seen.append(("new", data.get("steam_shortcut_appid", "missing")))
+                package.save_prefix(prefix, steam_shortcut_appid=222)
+                return {"status": "attention_required", "message": "new boom"}
+            seen.append(("rollback", data.get("steam_shortcut_appid", "missing")))
+            package.save_prefix(prefix, steam_shortcut_appid=111)
+            return {"status": "ok"}
+
+        with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix), \
+             mock.patch.object(
+                 manager.extension_installer,
+                 "is_installed",
+                 side_effect=[True, True],
+             ), \
+             mock.patch.object(manager.package, "uninstall", return_value={"status": "ok"}), \
+             mock.patch.object(manager.package, "install", side_effect=fake_install):
+            self.choose_directory.return_value = self.other
+            manager.action_change_prefix()
+
+        self.assertEqual(seen, [("new", "missing"), ("rollback", 111)])
+        final = json.loads(config_path.read_text(encoding="utf-8"))
+        self.assertEqual(final["prefix"], str(self.prefix))
+        self.assertEqual(final["steam_shortcut_appid"], 111)
+        self.show_info.assert_not_called()
+        self.assertIn(
+            "Rollback to the previous prefix completed.",
+            self.show_message.call_args[0][0],
+        )
 
     def test_require_prefix_uses_detected_prefix_without_dialog(self):
         with mock.patch.object(manager.package, "detect_prefix", return_value=self.prefix):
@@ -875,6 +1079,14 @@ class ManagerTest(unittest.TestCase):
 
         self.assertIn("Could not open", self.show_message.call_args[0][0])
 
+    def test_verify_without_install_shows_not_installed(self):
+        self.manifest.unlink()
+        with mock.patch.object(manager.package, "verify") as verify:
+            manager.action_verify()
+
+        verify.assert_not_called()
+        self.assertIn("not installed", self.show_message.call_args[0][0])
+
     def test_verify_shows_exactly_one_ovls_version_line(self):
         result = {
             "status": "ok",
@@ -997,7 +1209,7 @@ class ManagerTest(unittest.TestCase):
             self.assertEqual(manager.run(), 0)
 
         read.assert_called_once_with(self.prefix)
-        self.assertEqual(self.show_message.call_args[0][0], "Обнаруженные игры не найдены")
+        self.assertEqual(self.show_message.call_args[0][0], "No discovered games found")
         self.show_info.assert_not_called()
         self.assertEqual(choose.call_args_list[2][0][0], manager.PATHS_ACTIONS)
         self.assertEqual(choose.call_args_list[3][0][0], manager.MAIN_ACTIONS)
@@ -1527,8 +1739,8 @@ context.registerGame({
         self.assertEqual(
             menu,
             [
-                ("game:game1", "🎮 Игра без названия (1)"),
-                ("game:game2", "🎮 Игра без названия (2)"),
+                ("game:game1", "🎮 Untitled game (1)"),
+                ("game:game2", "🎮 Untitled game (2)"),
                 ("back", "⬅️ Back"),
             ],
         )
@@ -1838,8 +2050,8 @@ context.registerGame({
         self.assertEqual(
             games_menu,
             [
-                ("game:aaa", "🎮 Игра без названия (1)"),
-                ("game:zzz", "🎮 Игра без названия (2)"),
+                ("game:aaa", "🎮 Untitled game (1)"),
+                ("game:zzz", "🎮 Untitled game (2)"),
                 ("back", "⬅️ Back"),
             ],
         )
@@ -1881,7 +2093,7 @@ context.registerGame({
 
         self.assertEqual(
             choose.call_args_list[2][0][0],
-            [("game:skyrim", "🎮 Игра без названия (1)"), ("back", "⬅️ Back")],
+            [("game:skyrim", "🎮 Untitled game (1)"), ("back", "⬅️ Back")],
         )
         popen.assert_called_once_with(["xdg-open", str(staging)])
         self.assertNotEqual(popen.call_args[0][0][1], str(in_game_mods))

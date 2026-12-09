@@ -555,24 +555,29 @@ class SteamShortcutsTest(unittest.TestCase):
         self.assertEqual([path.name for path in grid.iterdir()], [cover.name])
         self.assertFalse(ss.baseline_path().exists())
 
-    def test_legacy_restore_ignores_integrated_backups(self):
+    def test_restore_synthesizes_plain_entry_without_baseline(self):
         self._seed_artwork()
         integrated = ss.integrate(self._prefix(INSTALLER_APPID))
         Path(integrated["backup"]).write_bytes(self.path.read_bytes())
         ss.baseline_path().unlink()
-        before = self.path.read_bytes()
-        grid = self.user_config / "grid"
-        before_artwork = {path.name: path.read_bytes() for path in grid.iterdir()}
 
         restored = ss.restore(self._prefix(INSTALLER_APPID), wait=False)
 
-        self.assertEqual(restored["status"], "skipped")
-        self.assertEqual(restored["reason"], "no_baseline")
-        self.assertIsNone(restored["baseline_source"])
-        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(restored["status"], "ok", restored)
+        self.assertEqual(restored["baseline_source"], "synthetic")
+        root, _ = self._root()
+        target = self._find(root, INSTALLER_APPID)
+        self.assertEqual(ss._string(target[2], b"AppName"), b"Vortex")
         self.assertEqual(
-            {path.name: path.read_bytes() for path in grid.iterdir()}, before_artwork
+            ss._string(target[2], b"Exe"),
+            b'"C:\\Program Files\\Vortex\\Vortex.exe"',
         )
+        self.assertEqual(
+            ss._string(target[2], b"StartDir"), b"C:\\Program Files\\Vortex\\"
+        )
+        self.assertIsNone(ss._string(target[2], b"icon"))
+        grid = self.user_config / "grid"
+        self.assertEqual(list(grid.iterdir()), [])
 
     def test_legacy_restore_keeps_user_changes_and_foreign_artwork(self):
         self._seed_artwork()

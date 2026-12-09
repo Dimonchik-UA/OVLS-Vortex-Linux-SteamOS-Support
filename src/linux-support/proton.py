@@ -46,23 +46,35 @@ def _start_log_pump(log_path):
 
 
 def find_proton_versions():
-    steam_root = None
     import steam
-    steam_root = steam.find_steam_root()
-    if not steam_root:
-        return []
-    compat_dir = os.path.join(steam_root, "steamapps", "common")
     versions = []
-    if os.path.isdir(compat_dir):
-        for name in os.listdir(compat_dir):
-            if "Proton" in name:
-                versions.append(os.path.join(compat_dir, name))
-    tools_dir = os.path.join(steam_root, "compatibilitytools.d")
-    if os.path.isdir(tools_dir):
-        for name in sorted(os.listdir(tools_dir)):
-            path = os.path.join(tools_dir, name)
-            if os.path.isfile(os.path.join(path, "proton")):
-                versions.append(path)
+    seen_names = set()
+    seen_paths = set()
+    for install in steam.find_all_steam_roots():
+        steam_root = install["root"]
+        compat_dir = os.path.join(steam_root, "steamapps", "common")
+        candidates = []
+        if os.path.isdir(compat_dir):
+            for name in os.listdir(compat_dir):
+                if "Proton" in name:
+                    candidates.append(os.path.join(compat_dir, name))
+        tools_dir = os.path.join(steam_root, "compatibilitytools.d")
+        if os.path.isdir(tools_dir):
+            for name in sorted(os.listdir(tools_dir)):
+                path = os.path.join(tools_dir, name)
+                if os.path.isfile(os.path.join(path, "proton")):
+                    candidates.append(path)
+        for path in candidates:
+            # Native roots come first: the first install providing a given
+            # Proton name wins, so duplicates across Native/Flatpak Steam
+            # never shadow the primary installation's tool.
+            key = os.path.basename(path).lower()
+            resolved = os.path.realpath(path)
+            if key in seen_names or resolved in seen_paths:
+                continue
+            seen_names.add(key)
+            seen_paths.add(resolved)
+            versions.append(path)
     return versions
 
 
@@ -93,13 +105,12 @@ def selected_proton(prefix=None):
     for path in find_proton_versions():
         if os.path.basename(path).lower() == wanted:
             return os.path.join(path, "proton")
-    root = steam.find_steam_root()
-    if not root:
-        return None
-    for directory in ("compatibilitytools.d", os.path.join("steamapps", "common")):
-        candidate = os.path.join(root, directory, name, "proton")
-        if os.path.isfile(candidate):
-            return candidate
+    for install in steam.find_all_steam_roots():
+        root = install["root"]
+        for directory in ("compatibilitytools.d", os.path.join("steamapps", "common")):
+            candidate = os.path.join(root, directory, name, "proton")
+            if os.path.isfile(candidate):
+                return candidate
     return None
 
 

@@ -2,6 +2,33 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 1.0.0
+
+**Status:** released 2026-12-09 as `v1.0.0`.
+
+Adds Bottles as a fourth supported launcher alongside Steam, Heroic and Lutris, extends Steam discovery to Flatpak Steam installations, and adds standalone Epic Games Launcher and Minigalaxy discovery for Steam-managed Vortex prefixes.
+
+### Added
+
+- Bottles support: OVLS detects native and Flatpak Bottles installations (classic bottles and UMU games), discovers Vortex prefixes, and launches Vortex through the Bottles entry that owns the prefix.
+- Bottles entry integration: OVLS updates only its own fields of the existing Bottles entry (visible name `Vortex (OVLS)` and cover; for classic bottles also the managed pre-launch hook and the `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` environment variable) and restores them on uninstall when you did not change them. UMU games get neither the hook nor the environment variable. Install / Update and Uninstall wait up to five minutes for Bottles to close.
+- Bottles Auto Discovery: supported games installed through Bottles — including Epic, GOG and Steam games inside a bottle — are offered to Vortex's native discovery, refreshed by the classic-bottle pre-launch hook and by a watcher while Vortex runs.
+- NXM links for Bottles prefixes are handed to a running Vortex or start it through the Bottles entry.
+- Steam Flatpak: prefix and Proton discovery now scan the Flatpak Steam root alongside Native Steam roots.
+- Standalone Epic Games Launcher discovery (native/Flatpak EGLv2 and legacy Epic manifests in a Steam prefix) and Minigalaxy discovery (native/Flatpak GOG games) for Steam-managed Vortex prefixes, with managed sync of OVLS-owned discovery records. These sources are skipped for Heroic, Lutris and Bottles prefixes.
+- New discovery refresh commands: `refresh-bottles-discovery`, `refresh-epic-discovery` and `refresh-minigalaxy-discovery`.
+- Classic Bottles prefixes, which keep `drive_c` at the bottle root instead of under `pfx/`, are detected and validated alongside Proton-layout prefixes.
+
+### Changed
+
+- Switching the Vortex prefix in OVLS Manager (**Select Vortex prefix (pfx)**) now confirms the switch and reinstalls OVLS into the new prefix, restoring the previous prefix installation when the new installation fails. Previously it only changed the selected prefix.
+- Bottles prefixes use per-library `VortexMods` staging targets, matching the existing Heroic/Lutris handling, instead of home-anchored staging volumes.
+- Verify now reports Bottles entry/artwork/pre-launch-hook/environment status for Bottles prefixes and refreshes standalone Epic/Minigalaxy managed discovery data for Steam prefixes.
+
+### Fixed
+
+- Prefix validation messages and handling now cover the classic Bottles layout (`drive_c` at the bottle root) in addition to the Proton `pfx/` layout.
+
 ## 0.9.0
 
 **Status:** released 2026-12-07 as `v0.9.0`.
@@ -133,7 +160,7 @@ Integrates OVLS into an existing Steam non-Steam shortcut with Steam Library art
 
 - The chosen shortcut appid is stored in `config.json`, so repeated updates keep finding the same shortcut after its executable path has changed.
 - Install / Update waits up to five minutes for Steam to close. If it is still open at the timeout, the whole operation is cancelled before any component changes; Steam is never killed or restarted. If a previous restore is pending, OVLS retries it first, leaves shortcut and artwork untouched when the retry fails, and continues with the other components.
-- Uninstall waits for Steam to close with no time limit and never kills or restarts it. Fields changed after OVLS and artwork whose hash differs from the installed OVLS version are kept as user data. A legacy shortcut without a baseline is restored from the oldest suitable surviving timestamped backup, used only for that uninstall; if none exists, it is reported as unknown and is not restored from current values. No new permanent baseline is created, and the Non-Steam shortcut itself is never created or deleted. Vortex, its prefix, mods, staging and `settings.mods.installPath` are not touched.
+- Uninstall waits for Steam to close with no time limit and never kills or restarts it. Fields changed after OVLS and artwork whose hash differs from the installed OVLS version are kept as user data. A legacy shortcut without a baseline is restored from the oldest suitable surviving timestamped backup, used only for that uninstall; if none exists, it is reported as unknown and is not restored from current values. No new permanent baseline is created, and the Non-Steam shortcut itself is never created or deleted. Vortex, its prefix, mods, staging and `settings.mods.installPath` are not touched. Superseded later: uninstall now also waits up to five minutes for Steam to close and is blocked on timeout.
 - Install / Update now shows an information dialog when Steam is running before the wait begins; the five-minute timeout and cancellation behaviour are unchanged.
 - Uninstall removes the OVLS entry from both `mimeapps.list` files even when another application is the default NXM handler; other handlers are preserved.
 - Uninstall removes the OVLS data and state directories when they are empty after cleanup; directories containing other files are kept.
@@ -161,7 +188,7 @@ Adds a Manager menu for browsing Vortex paths and game folders using a read-only
 
 ### Fixed
 
-- `Verify` now lists the prefix, OVLS version, code copy, shortcuts, Extension, Vortex uninstall key and NXM handler. The Steam library line remains available in Manager only; the installer does not claim to check it.
+- `Verify` now lists the prefix, OVLS version, code copy, shortcuts, Extension, Vortex uninstall key and NXM handler. The Steam library line remains available in Manager only; the installer does not claim to check it. Superseded later: Steam library state is included in the verify JSON data (`installation.steam_library`) and is not shown as a separate GUI line in either the installer or the Manager.
 
 ## 0.4.0
 
@@ -207,7 +234,7 @@ Extends Vortex prefix discovery to all registered Steam libraries and prepares s
 ### Changed
 
 - Manager uses the same validated prefix search for Install / Update and Uninstall; found prefixes are shown with their detected Proton version and storage type.
-- `Change prefix` remains a manual directory chooser. It does not install or move the Extension automatically.
+- `Change prefix` remains a manual directory chooser. It does not install or move the Extension automatically. Superseded later: the confirmed prefix switch now reinstalls OVLS into the new prefix.
 - Proton launch selection now resolves the tool recorded in the prefix's `config_info` when Steam has no `CompatToolMapping` entry, and uses it only if installed. The recommended-tool fallback (DW-Proton / Proton-GE, then any installed Proton) applies only when neither source yields an installed tool.
 - Documentation now lists both DW-Proton Latest and Proton-GE Latest as recommended for OVLS (both worked normally with Vortex in our tests). Compatibility recommendations are stated separately from the automatic selection order, with no preference between the two. Test observations are attributed to SteamOS Desktop Mode (KDE Plasma).
 - Staging is matched against real filesystem volumes rather than Wine drive letters, so games in additional Steam libraries can get a staging target on the game's own volume.

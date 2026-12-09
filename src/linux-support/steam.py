@@ -3,16 +3,72 @@ import subprocess
 from pathlib import Path
 
 
-def find_steam_root():
-    candidates = [
+_FLATPAK_STEAM_REL = (
+    Path(".var") / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam"
+)
+
+
+def _legacy_steam_candidates():
+    return [
         os.path.expanduser("~/.local/share/Steam"),
         os.path.expanduser("~/.steam/steam"),
         os.path.expanduser("~/.steam/root"),
     ]
+
+
+def _flatpak_steam_root():
+    try:
+        return str(Path.home() / _FLATPAK_STEAM_REL)
+    except (KeyError, RuntimeError):
+        return None
+
+
+def _steam_root_type(path):
+    text = str(path).lower()
+    if "com.valvesoftware.steam" in text or "/.var/app/" in text:
+        return "flatpak"
+    return "native"
+
+
+def find_steam_root():
+    candidates = _legacy_steam_candidates()
+    flatpak_root = _flatpak_steam_root()
+    if flatpak_root:
+        candidates.append(flatpak_root)
     for path in candidates:
         if os.path.isdir(path) and os.path.exists(os.path.join(path, "steamapps")):
             return path
     return None
+
+
+def find_all_steam_roots():
+    """Return every Steam installation root (native and/or Flatpak).
+
+    Each entry is ``{"type": "native"|"flatpak", "root": str}``. The primary
+    root (``find_steam_root``, native preferred) comes first; duplicates by
+    resolved path are skipped. Safe when Steam is not installed.
+    """
+    roots = []
+    seen = set()
+
+    def add(path):
+        if not path:
+            return
+        candidate = Path(path).expanduser()
+        if not candidate.is_dir() or not (candidate / "steamapps").exists():
+            return
+        try:
+            key = str(candidate.resolve())
+        except OSError:
+            key = str(candidate)
+        if key in seen:
+            return
+        seen.add(key)
+        roots.append({"type": _steam_root_type(candidate), "root": str(candidate)})
+
+    add(find_steam_root())
+    add(_flatpak_steam_root())
+    return roots
 
 
 VORTEX_EXE_REL = Path("pfx") / "drive_c" / "Program Files" / "Vortex" / "Vortex.exe"

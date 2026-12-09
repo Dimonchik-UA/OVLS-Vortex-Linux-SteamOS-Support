@@ -279,6 +279,7 @@ class PrefixDetectionTest(unittest.TestCase):
         with mock.patch.object(launcher, "choose_directory", return_value=prefix), \
              mock.patch.object(launcher, "_select_proton", return_value="/proton"), \
              mock.patch.object(launcher.proton, "spawn_vortex", return_value={"pid": 1}), \
+             mock.patch.object(launcher, "_start_watcher"), \
              mock.patch.object(launcher, "show_message"), \
              mock.patch("sys.stdout", io.StringIO()):
             result = launcher.run([])

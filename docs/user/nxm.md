@@ -19,6 +19,10 @@ For a Heroic-managed Vortex prefix, `ovls.py nxm` resolves the existing Heroic s
 
 For a Lutris-managed Vortex prefix, `ovls.py nxm` uses the Wine/Proton runner configured in Lutris. If Vortex is already running in that prefix, OVLS writes `ovls-pending-nxm.json` in Vortex user data and the OVLS Extension delivers it to Vortex. If the handoff fails, OVLS falls back to a direct Lutris runner launch with `-d <nxm://...>`. If Vortex is not running, OVLS starts it detached through the Lutris runner with the `-d` URI argument.
 
+### Bottles Vortex prefixes
+
+For a Bottles-managed Vortex prefix, `ovls.py nxm` uses the Bottles entry that owns the prefix. If Vortex is already running in that prefix, OVLS writes `ovls-pending-nxm.json` in Vortex user data and the OVLS Extension delivers it to Vortex. If the handoff fails, OVLS falls back to a direct Bottles launch with `-d <nxm://...>`. If Vortex is not running, OVLS starts it detached through the Bottles runner (`bottles-cli` for a classic bottle, the UMU entry for a UMU game) with the `-d` URI argument.
+
 ## How OVLS registers NXM
 
 OVLS installs three files:
@@ -68,4 +72,4 @@ For each of the two files where OVLS is the current default, uninstall tries to 
 - A browser that was already running when OVLS changed the handler may need a restart before it picks up the new default.
 - The portal cleanup is best-effort. It clears only the known stale `steam_http_loader` choice for Flatpak Chrome and NXM; it does not guarantee that a link clicked in SteamOS Game Mode reaches Vortex.
 - SteamOS Game Mode is only partially verified: NXM delivery, mod downloads and text input work with Vortex already open. Closed-Vortex delivery and window visibility are not guaranteed. See [Known limitations](limitations.md).
-- OVLS does not modify the official Vortex application files; it installs its own Extension into Vortex's plugin directory and provides an external desktop handler that receives an `nxm://` link and passes it to Vortex. For Heroic and Lutris prefixes, when Vortex is already running in that prefix, the handler writes a pending NXM handoff file in Vortex user data and the OVLS Extension delivers it inside Vortex. There is no two-way IPC channel between the Python side and the Extension.
+- OVLS does not modify the official Vortex application files; it installs its own Extension into Vortex's plugin directory and provides an external desktop handler that receives an `nxm://` link and passes it to Vortex. For Heroic, Lutris and Bottles prefixes, when Vortex is already running in that prefix, the handler writes a pending NXM handoff file in Vortex user data and the OVLS Extension delivers it inside Vortex. There is no two-way IPC channel between the Python side and the Extension.

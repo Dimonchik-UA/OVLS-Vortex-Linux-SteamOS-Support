@@ -1079,6 +1079,7 @@ class TestLutrisCli(LutrisTestCase):
              mock.patch("ovls._is_lutris_vortex_prefix", return_value=False), \
              mock.patch.object(launcher, "_select_proton", return_value="/proton"), \
              mock.patch.object(launcher.proton, "spawn_vortex", return_value={"pid": 1, "command": "/proton"}), \
+             mock.patch.object(launcher, "_start_watcher"), \
              mock.patch("builtins.print"):
             rc = launcher.run([])
         self.assertEqual(rc, 0)
@@ -1192,11 +1193,8 @@ class TestPendingNxmCleanup(LutrisTestCase):
         (prefix / "pfx").symlink_to(".")
         pending = userdata / "ovls-pending-nxm.json"
         pending.write_text("{}", encoding="utf-8")
-        root = self.home / ".local" / "share" / "lutris"
-        _write_db(root / "pga.db", [(1, "Vortex", "vortex", "wine", None, str(prefix), 1, "vortex-1", None, None)])
-        _write_game(root, "vortex-1", "game:\n  prefix: %s\n" % prefix)
 
-        removed = package._remove_pending_nxm_files()
+        removed = package._remove_pending_nxm_files(prefix)
         self.assertEqual([Path(p).resolve() for p in removed], [pending.resolve()])
         self.assertFalse(pending.exists())
 
@@ -1213,6 +1211,8 @@ class TestPendingNxmCleanup(LutrisTestCase):
         self.assertTrue(package._is_owned_watcher_file("refresh-lutris-discovery-abc.log"))
         self.assertTrue(package._is_owned_watcher_file("refresh-lutris-discovery-abc.lock"))
         self.assertTrue(package._is_owned_watcher_file("refresh-heroic-discovery-abc.log"))
+        self.assertTrue(package._is_owned_watcher_file("refresh-epic-discovery-abc123.log"))
+        self.assertTrue(package._is_owned_watcher_file("refresh-minigalaxy-discovery-abc123.lock"))
         self.assertFalse(package._is_owned_watcher_file("user-file.log"))
 
 

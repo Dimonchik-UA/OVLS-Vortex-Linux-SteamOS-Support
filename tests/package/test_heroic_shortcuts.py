@@ -288,6 +288,17 @@ class HeroicShortcutsTest(unittest.TestCase):
         self.assertNotIn("art_background", game)
         self.assertNotIn("art_icon", game)
 
+    def test_restore_normalizes_legacy_ovls_title(self):
+        game = self._game(extra={"title": hs.SHORTCUT_TITLE})
+        self._write_heroic(games=[game])
+        hs.integrate(config_dir=self.heroic_cfg)
+
+        res = hs.restore(config_dir=self.heroic_cfg)
+
+        self.assertEqual(res["status"], "ok")
+        got = self._find_game(self._read_lib())
+        self.assertEqual(got.get("title"), "Vortex")
+
     def test_restore_does_not_overwrite_user_changes_after_install(self):
         lib_path = self._write_heroic()
         hs.integrate(config_dir=self.heroic_cfg)
@@ -312,6 +323,69 @@ class HeroicShortcutsTest(unittest.TestCase):
         fields = {s.get("field") for s in skipped}
         self.assertIn("install.executable", fields)
         self.assertIn("art_cover", fields)
+
+    def test_restore_keeps_baseline_when_exe_value_unknown(self):
+        lib_path = self._write_heroic()
+        before_game = self._game()
+        hs.integrate(config_dir=self.heroic_cfg)
+        # Make the wine prefix unresolvable: GamesConfig no longer carries
+        # it, so restore cannot determine the OVLS-managed executable.
+        _write_json(
+            self.heroic_cfg / "GamesConfig" / "vtx1.json",
+            {"vtx1": {}, "version": "v0", "explicit": True},
+        )
+
+        res = hs.restore(config_dir=self.heroic_cfg)
+
+        self.assertEqual(res["status"], "ok", res)
+        got = self._find_game(self._read_lib(lib_path))
+        # Other fields restored; executable untouched (never overwritten).
+        self.assertEqual(got.get("title"), before_game.get("title"))
+        self.assertEqual(got["install"]["executable"], str(self.vortex_exe))
+        skipped = res.get("skipped_user_changed") or []
+        self.assertTrue(
+            any(
+                s.get("field") == "install.executable"
+                and s.get("reason") == "ovls_value_unknown"
+                for s in skipped
+            ),
+            skipped,
+        )
+        # Baseline entry retained so a later restore can resolve the exe.
+        baseline, err = hs._load_baseline()
+        self.assertIsNone(err)
+        entries = (baseline or {}).get("entries") or {}
+        self.assertTrue(
+            any(
+                "install.executable" in (e.get("fields") or {})
+                for e in entries.values()
+            ),
+            entries,
+        )
+
+        # Once the prefix resolves again, the retained entry lets restore
+        # finish the executable field and drops the baseline.
+        _write_json(
+            self.heroic_cfg / "GamesConfig" / "vtx1.json",
+            {
+                "vtx1": {
+                    "winePrefix": str(self.prefix),
+                    "wineVersion": {
+                        "bin": "/usr/bin/proton",
+                        "name": "Proton-Test",
+                        "type": "proton",
+                    },
+                },
+                "version": "v0",
+                "explicit": True,
+            },
+        )
+        hs.restore(config_dir=self.heroic_cfg)
+        got = self._find_game(self._read_lib(lib_path))
+        self.assertEqual(
+            got["install"]["executable"], before_game["install"]["executable"]
+        )
+        self.assertFalse(hs.baseline_path().exists())
 
     def test_case_b_installed_vortex_exe_only_images_change(self):
         game = self._game(exe=str(self.vortex_exe), extra={"art_cover": "old-cover", "art_square": "old-square"})

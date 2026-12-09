@@ -634,7 +634,7 @@ class PortalRepairTest(unittest.TestCase):
 
     def test_missing_record_is_noop(self):
         runner = FakeFlatpakRunner(
-            [(1, "", f"ошибка: No entry for {desktop.SCHEME}\n")]
+            [(1, "", f"error: No entry for {desktop.SCHEME}\n")]
         )
         result = desktop.repair_portal_nxm_choice(runner)
         self.assertEqual(result["status"], "unchanged")

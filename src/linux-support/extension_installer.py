@@ -5,6 +5,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import bottles
 import filesystem
 import heroic
 import heroic_discovery
@@ -14,7 +15,7 @@ import tempfiles
 
 
 EXTENSION_ID = "ovls-json-ipc-v2"
-MANAGED_FILES = ("info.json", "index.js", "heroicDiscovery.js", "lutrisDiscovery.js")
+MANAGED_FILES = ("info.json", "index.js", "heroicDiscovery.js", "lutrisDiscovery.js", "bottlesDiscovery.js")
 # Generated on install: describes the Windows view of the host mods directory so
 # the extension can offer a same-drive staging folder. Removed with the rest.
 HOST_FILE = "host.json"
@@ -25,6 +26,9 @@ HEROIC_DISCOVERY_FILE = heroic_discovery.SNAPSHOT_FILENAME
 # Generated on install: Lutris discovery snapshot applied by the Vortex
 # Extension through its native discovery flow. Managed like the Heroic one.
 LUTRIS_DISCOVERY_FILE = lutris.DISCOVERY_SNAPSHOT_FILENAME
+# Generated on install: Bottles discovery snapshot applied by the Vortex
+# Extension through its native discovery flow. Managed like the Lutris one.
+BOTTLES_DISCOVERY_FILE = bottles.DISCOVERY_SNAPSHOT_FILENAME
 
 # Vortex skips plugin directories whose name ends with ".installing" while it
 # scans the plugin directory (renderer.js: /\.installing$/i.test(name)).
@@ -38,13 +42,16 @@ class HostMapRepairError(ValueError):
 
 def _resolve_plugin_directory(prefix_path):
     prefix = Path(prefix_path).expanduser().resolve(strict=True)
-    pfx = prefix / "pfx"
-    drive_c = pfx / "drive_c"
-    users_dir = drive_c / "users"
-    if not pfx.is_dir() or not users_dir.is_dir():
+    users_dir = filesystem.wine_root(prefix) / "drive_c" / "users"
+    if not users_dir.is_dir():
         raise ValueError(f"Not a Proton prefix with pfx/drive_c/users: {prefix}")
 
-    profiles = [entry for entry in users_dir.iterdir() if entry.is_dir() and not entry.is_symlink()]
+    # Bottles/plain-Wine prefixes also carry a Public profile, which is
+    # never the interactive user Vortex runs under.
+    profiles = [
+        entry for entry in users_dir.iterdir()
+        if entry.is_dir() and not entry.is_symlink() and entry.name.casefold() != "public"
+    ]
     profiles_with_vortex = [
         profile for profile in profiles
         if (profile / "AppData" / "Roaming" / "Vortex").is_dir()
@@ -56,7 +63,9 @@ def _resolve_plugin_directory(prefix_path):
         raise ValueError(f"Multiple Vortex user profiles found in prefix: {prefix}")
     else:
         steamuser = users_dir / "steamuser"
-        if steamuser.is_dir() and not steamuser.is_symlink():
+        # Bottles creates steamuser as a symlink to the real user profile
+        # (e.g. users/deck); following it is the intended resolution.
+        if steamuser.is_dir():
             profile = steamuser
         elif len(profiles) == 1:
             profile = profiles[0]
@@ -140,7 +149,62 @@ def _path_under_host(path, anchor):
         return False
 
 
-def _existing_volumes(existing_host, z_root):
+def _is_bottles_prefix(prefix_path):
+    """True for Bottles Vortex prefixes (classic or UMU)."""
+    try:
+        return bottles.vortex_prefix_info(prefix_path) is not None
+    except Exception:
+        return False
+
+
+def _is_lutris_prefix(prefix_path):
+    """True for Lutris Vortex prefixes (native or Flatpak)."""
+    if not prefix_path:
+        return False
+    try:
+        return lutris.vortex_prefix_info(prefix_path) is not None
+    except Exception:
+        return False
+
+
+def _is_heroic_prefix(prefix_path):
+    """True for Heroic Vortex prefixes (installed game or sideload entry)."""
+    if not prefix_path:
+        return False
+    try:
+        if heroic.vortex_prefix_info(prefix_path) is not None:
+            return True
+        info, _err = heroic.find_heroic_vortex_sideload_app(prefix_path)
+        return info is not None
+    except Exception:
+        return False
+
+
+def _library_vortexmods_prefix(prefix_path):
+    """True when staging must live under the Steam library mount.
+
+    Bottles, Lutris and Heroic (Flatpak) all run Vortex through
+    UMU/pressure-vessel, which mounts each Steam library separately, so
+    hardlinks only work when staging is under the game library's own mount.
+    Steam prefixes keep the home/mount volumes. Precedence mirrors
+    ``package._prefix_kind``: heroic first, then the Steam-shortcut check,
+    then Bottles/Lutris.
+    """
+    if not prefix_path:
+        return False
+    if _is_heroic_prefix(prefix_path):
+        return True
+    try:
+        import steam_shortcuts
+
+        if steam_shortcuts.appid_from_prefix(prefix_path) is not None:
+            return False
+    except Exception:
+        pass
+    return _is_bottles_prefix(prefix_path) or _is_lutris_prefix(prefix_path)
+
+
+def _existing_volumes(existing_host, z_root, library_vortexmods=False):
     """Return ``(valid_volumes, issue_count)`` from an installed host.json.
 
     A malformed entry is skipped instead of discarding the whole map, but the
@@ -174,8 +238,12 @@ def _existing_volumes(existing_host, z_root):
         mods_host = _host_path_from_wine(volume.get("modsRoot"), z_root)
         expected_mods = None
         if anchor_host is not None:
+            # Bottles/Lutris/Heroic library volumes anchor at the library
+            # itself and stage into <library>/VortexMods; others into
+            # <anchor>/Vortex Mods.
+            mods_name = "VortexMods" if library_vortexmods else "Vortex Mods"
             try:
-                expected_mods = (anchor_host / "Vortex Mods").resolve(strict=False)
+                expected_mods = (anchor_host / mods_name).resolve(strict=False)
             except (OSError, RuntimeError, ValueError):
                 pass
         generated_anchor = _wine_path(anchor_host, z_root) if anchor_host is not None else None
@@ -192,7 +260,10 @@ def _existing_volumes(existing_host, z_root):
 
 def _host_map_issues(existing_host, prefix_path):
     """Number of damaged entries in an installed host.json volume map."""
-    return _existing_volumes(existing_host, _z_root(prefix_path))[1]
+    return _existing_volumes(
+        existing_host, _z_root(prefix_path),
+        library_vortexmods=_library_vortexmods_prefix(prefix_path),
+    )[1]
 
 
 def _had_volumes_map(existing_host):
@@ -260,13 +331,32 @@ def _host_volumes(prefix_path, home=None, steam_root=None, z_root=None, existing
         return []
     home_mount = _mount_point(home_resolved)
 
-    existing, _issues = _existing_volumes(existing_host, z_root)
+    library_vortexmods = _library_vortexmods_prefix(prefix_path)
+    existing, _issues = _existing_volumes(
+        existing_host, z_root, library_vortexmods=library_vortexmods
+    )
     volumes = []
     seen = set()
     for library in steam.read_library_folders(str(root), require_exists=False):
         try:
             library_path = Path(library).expanduser().resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
+            continue
+
+        if library_vortexmods:
+            # Bottles/Lutris/Heroic UMU/pressure-vessel mounts every Steam
+            # library separately and the kernel refuses hardlinks across
+            # mount entries, so staging must live under the same library
+            # mount as the game. Saved volumes are not reused: an older
+            # home-anchored entry would keep pointing staging at ~/Vortex Mods.
+            if not library_path.is_dir():
+                continue
+            anchor = _wine_path(library_path, z_root)
+            mods_root = _wine_path(library_path / "VortexMods", z_root)
+            if anchor is None or mods_root is None or anchor in seen:
+                continue
+            seen.add(anchor)
+            volumes.append({"anchor": anchor, "modsRoot": mods_root})
             continue
 
         if library_path.is_dir():
@@ -333,7 +423,10 @@ def _host_payload(prefix_path, home=None, steam_root=None, existing_host=None, w
         # No Steam root means the map cannot be rebuilt, but a fully valid
         # installed v2 map must survive unchanged instead of being reported as
         # unrepairable or silently downgraded to v1.
-        preserved, preserved_issues = _existing_volumes(existing_host, z_root)
+        preserved, preserved_issues = _existing_volumes(
+            existing_host, z_root,
+            library_vortexmods=_library_vortexmods_prefix(prefix_path),
+        )
         saved = None
         if preserved and preserved_issues == 0:
             try:
@@ -351,6 +444,134 @@ def _host_payload(prefix_path, home=None, steam_root=None, existing_host=None, w
             "the existing file was left unchanged"
         )
     return (json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _state_setting_text(values, key):
+    raw = values.get(key) if isinstance(values, dict) else None
+    if not isinstance(raw, bytes):
+        return None
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _host_from_wine_path(value, prefix_path, z_root):
+    host = _host_path_from_wine(value, z_root)
+    if host is not None:
+        return host
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().replace("/", "\\")
+    if normalized.lower().startswith("c:\\"):
+        relative = normalized[3:].replace("\\", "/").lstrip("/")
+        try:
+            return (filesystem.wine_root(prefix_path) / "drive_c" / relative).resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            return None
+    return None
+
+
+def ensure_staging_folders(prefix_path):
+    """Create host-side staging folders for games pointed at a volume target.
+
+    The Extension creates the folder from inside the Wine/Bottles
+    sandbox view, which may not land on the host filesystem (observed
+    with UMU/Bottles Flatpak launches: the folder never appeared in the
+    host home). Creating it here, host-side, before Vortex starts makes
+    the configured staging path real regardless of the sandbox view.
+    Only games whose configured staging path already equals the
+    expected volume target (``<volume modsRoot>/<gameId>``) are
+    touched; the staging tag is written when the Vortex instance id is
+    readable from state.v2. Best-effort: never raises.
+    """
+    created = []
+    try:
+        z_root = _z_root(prefix_path)
+        if z_root is None:
+            return {"status": "skipped", "reason": "no_z_mapping", "created": created}
+        _vortex_dir, plugins_dir = resolve_plugin_directory(prefix_path)
+        existing_host = _read_installed_host(plugins_dir)
+        volumes = _host_volumes(
+            prefix_path, existing_host=existing_host, z_root=z_root
+        )
+        volume_pairs = []
+        for entry in volumes:
+            anchor_host = _host_path_from_wine(entry.get("anchor"), z_root)
+            mods_host = _host_path_from_wine(entry.get("modsRoot"), z_root)
+            if anchor_host is not None and mods_host is not None:
+                volume_pairs.append((anchor_host, mods_host))
+        fallback_mods = None
+        if not volume_pairs:
+            mods_wine = _wine_mods_root(prefix_path, z_root=z_root)
+            if mods_wine:
+                fallback_mods = _host_path_from_wine(mods_wine, z_root)
+        if not volume_pairs and fallback_mods is None:
+            return {"status": "skipped", "reason": "no_volumes", "created": created}
+
+        import state_v2
+
+        values = state_v2.read_state(prefix_path)
+        instance = _state_setting_text(values, b"app###instanceId")
+        marker = b"settings###mods###installPath###"
+        for key in list(values):
+            if not isinstance(key, bytes) or not key.startswith(marker):
+                continue
+            try:
+                game_id = key[len(marker):].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if (
+                not game_id
+                or game_id in (".", "..")
+                or any(char in game_id for char in ("\\", "/", ":", "\x00"))
+            ):
+                continue
+            staging_wine = _state_setting_text(values, key)
+            if not staging_wine:
+                continue
+            staging_host = _host_from_wine_path(staging_wine, prefix_path, z_root)
+            if staging_host is None:
+                continue
+            if volume_pairs:
+                game_wine = _state_setting_text(
+                    values,
+                    ("settings###gameMode###discovered###%s###path" % (game_id,)).encode("utf-8"),
+                )
+                game_host = (
+                    _host_from_wine_path(game_wine, prefix_path, z_root) if game_wine else None
+                )
+                matches = [
+                    pair for pair in volume_pairs
+                    if game_host is not None and _path_under_host(game_host, pair[0])
+                ]
+                if not matches:
+                    continue
+                mods_host = max(matches, key=lambda pair: len(str(pair[0])))[1]
+            else:
+                mods_host = fallback_mods
+            try:
+                expected = (mods_host / game_id).resolve(strict=False)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if staging_host != expected or expected.is_dir():
+                continue
+            expected.mkdir(parents=True, exist_ok=True)
+            created.append(str(expected))
+            if instance:
+                tag = expected / "__vortex_staging_folder"
+                if not tag.is_symlink() and not tag.exists():
+                    tag.write_text(
+                        json.dumps(
+                            {"instance": instance, "game": game_id},
+                            separators=(",", ":"),
+                        ),
+                        encoding="utf-8",
+                    )
+    except Exception as exc:
+        return {"status": "error", "reason": str(exc), "created": created}
+    return {"status": "ok", "created": created}
 
 
 def _read_installed_file(target, name):
@@ -421,6 +642,135 @@ def _sync_managed_games(prefix_path, home, snapshot):
     )
 
 
+def _refresh_standalone_managed(
+    prefix_path, load_module, read_status, read_games, run_sync, result_key, extra_keys=()
+):
+    """Shared Steam-environment gate + read/cleanup-gate skeleton.
+
+    Standalone Epic/Minigalaxy belong to the Steam Vortex environment
+    only: for a prefix classified heroic/lutris/bottles (or when
+    classification fails for an explicit prefix) this is a no-op
+    ``skipped`` result and discovery does not run. Cleanup is allowed
+    only when the standalone source was actually found and read
+    without errors (duplicate-record notices do not block), so a
+    missing/unreadable source is never read as "every game removed".
+    Best-effort: never raises for source absence/read failures.
+    """
+    skipped = {
+        "status": "skipped",
+        "reason": "steam_environment_only",
+        result_key: [],
+        "errors": [],
+        "cleanup": None,
+    }
+    if not prefix_path:
+        return dict(skipped)
+    try:
+        module = load_module()
+    except Exception as exc:
+        return {
+            "status": "error",
+            "reason": str(exc),
+            result_key: [],
+            "errors": [],
+            "cleanup": None,
+        }
+    try:
+        import package
+
+        if package._prefix_kind(prefix_path) != "steam":
+            return dict(skipped)
+    except Exception:
+        return dict(skipped)
+    try:
+        status = read_status(module)
+        read_errors = list(status.get("errors") or [])
+        # Same sink for the second read: its errors must gate cleanup too.
+        games = read_games(module, read_errors)
+        read_errors = list(dict.fromkeys(read_errors))
+        # Duplicate-record notices are conservative skips, not read
+        # failures: they must not block cleanup forever.
+        blockers = [e for e in read_errors if "duplicate install" not in e]
+        cleanup_allowed = bool(status.get("found")) and not blockers
+        sync = run_sync(module, prefix_path, games, cleanup_allowed)
+    except Exception as exc:
+        return {
+            "status": "error",
+            "reason": str(exc),
+            result_key: [],
+            "errors": [],
+            "cleanup": None,
+        }
+    result = {
+        "status": "written" if sync.get("written") else "unchanged",
+        result_key: sync.get(result_key) or [],
+        "errors": read_errors + list(sync.get("errors") or []),
+        "cleanup": sync.get("cleanup"),
+        "found": status.get("found"),
+        "game_count": len(games),
+    }
+    for key in extra_keys:
+        result[key] = sync.get(key)
+    return result
+
+
+def refresh_epic_managed_games(prefix_path, home=None):
+    """Sync standalone Epic managed manifests for a Steam Vortex prefix.
+
+    Standalone Epic belongs to the Steam environment only: for a
+    prefix classified heroic/lutris/bottles (or when classification
+    fails for an explicit prefix) this is a no-op ``skipped`` result
+    and discovery does not run. Cleanup is allowed only when the
+    standalone source was actually found and read without errors, so
+    a missing/unreadable EGL is never read as "every game removed".
+    Best-effort: never raises for Epic absence/read failures.
+    """
+
+    def _load():
+        import epic
+
+        return epic
+
+    return _refresh_standalone_managed(
+        prefix_path,
+        _load,
+        lambda module: module.epic_status(),
+        lambda module, errors: module.list_epic_games(errors=errors),
+        lambda module, prefix, games, cleanup_allowed: module.sync_standalone_epic_games(
+            prefix, games=games, cleanup=cleanup_allowed
+        ),
+        "epic",
+    )
+
+
+def refresh_minigalaxy_managed_games(prefix_path, home=None):
+    """Sync standalone Minigalaxy managed GOG entries for a Steam prefix.
+
+    Standalone Minigalaxy belongs to the Steam environment only: for a
+    prefix classified heroic/lutris/bottles (or when classification
+    fails for an explicit prefix) this is a no-op ``skipped`` result
+    and discovery does not run. Cleanup is allowed only when the
+    standalone source was actually found and read without errors.
+    Best-effort: never raises for Minigalaxy absence/read failures.
+    """
+
+    def _load():
+        import minigalaxy
+
+        return minigalaxy
+
+    return _refresh_standalone_managed(
+        prefix_path,
+        _load,
+        lambda module: module.minigalaxy_status(),
+        lambda module, errors: module.list_all_minigalaxy_games(errors=errors),
+        lambda module, prefix, games, cleanup_allowed: module.sync_minigalaxy_games(
+            prefix, games=games, cleanup=cleanup_allowed
+        ),
+        "gog",
+        extra_keys=("client",),
+    )
+
 def _heroic_snapshot_bytes(prefix_path, home=None, existing_heroic=None):
     """Deterministic bytes for the managed Heroic discovery snapshot."""
     snapshot = heroic_discovery.build_snapshot(prefix_path, home=home)
@@ -455,9 +805,30 @@ def _lutris_snapshot_bytes(prefix_path, existing_lutris=None, snapshot=None):
     return lutris.snapshot_bytes(snapshot)
 
 
+def _bottles_snapshot_bytes(prefix_path, existing_bottles=None, snapshot=None):
+    """Deterministic bytes for the managed Bottles discovery snapshot."""
+    if snapshot is None:
+        snapshot = bottles.build_discovery_snapshot(prefix_path)
+    if existing_bottles:
+        try:
+            old = json.loads(
+                existing_bottles.decode("utf-8")
+                if isinstance(existing_bottles, bytes)
+                else existing_bottles
+            )
+        except Exception:
+            old = None
+        if (
+            isinstance(old, dict)
+            and bottles.semantic_snapshot(old) == bottles.semantic_snapshot(snapshot)
+        ):
+            return existing_bottles if isinstance(existing_bottles, bytes) else bottles.snapshot_bytes(old)
+    return bottles.snapshot_bytes(snapshot)
+
+
 def _read_source_package(
     source_path, prefix_path=None, home=None, steam_root=None, existing_host=None,
-    existing_heroic=None, existing_lutris=None,
+    existing_heroic=None, existing_lutris=None, existing_bottles=None,
 ):
     source = Path(source_path).expanduser().resolve(strict=True)
     if not source.is_dir():
@@ -492,6 +863,9 @@ def _read_source_package(
         package_files[LUTRIS_DISCOVERY_FILE] = _lutris_snapshot_bytes(
             prefix_path, existing_lutris=existing_lutris
         )
+        package_files[BOTTLES_DISCOVERY_FILE] = _bottles_snapshot_bytes(
+            prefix_path, existing_bottles=existing_bottles
+        )
     return source, package_files
 
 
@@ -506,11 +880,12 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
     existing_host = _read_installed_host(target)
     existing_heroic = _read_installed_file(target, HEROIC_DISCOVERY_FILE)
     existing_lutris = _read_installed_file(target, LUTRIS_DISCOVERY_FILE)
+    existing_bottles = _read_installed_file(target, BOTTLES_DISCOVERY_FILE)
     try:
         source, source_bytes = _read_source_package(
             source_path, prefix_path, home=home, steam_root=steam_root,
             existing_host=existing_host, existing_heroic=existing_heroic,
-            existing_lutris=existing_lutris,
+            existing_lutris=existing_lutris, existing_bottles=existing_bottles,
         )
     except HostMapRepairError as exc:
         return {
@@ -565,6 +940,16 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             "target": str(target),
             "invalid_managed_file": str(lutris_path),
         }
+    bottles_path = target / BOTTLES_DISCOVERY_FILE
+    if target.is_dir() and (
+        bottles_path.is_symlink() or (bottles_path.exists() and not bottles_path.is_file())
+    ):
+        return {
+            "status": "invalid_managed_file",
+            "extension_id": EXTENSION_ID,
+            "target": str(target),
+            "invalid_managed_file": str(bottles_path),
+        }
 
     if target.is_dir() and all(
         (target / name).is_file()
@@ -572,12 +957,27 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
         and (target / name).read_bytes() == data
         for name, data in source_bytes.items()
     ):
+        try:
+            epic_managed = refresh_epic_managed_games(str(prefix_path), home=home)
+        except Exception as exc:  # pragma: no cover - wrapper never raises
+            epic_managed = {"status": "error", "reason": str(exc)}
+        try:
+            minigalaxy_managed = refresh_minigalaxy_managed_games(str(prefix_path), home=home)
+        except Exception as exc:  # pragma: no cover - wrapper never raises
+            minigalaxy_managed = {"status": "error", "reason": str(exc)}
+        try:
+            staging_folders = ensure_staging_folders(str(prefix_path))
+        except Exception as exc:  # pragma: no cover - helper never raises
+            staging_folders = {"status": "error", "reason": str(exc), "created": []}
         return {
             "status": "unchanged",
             "extension_id": EXTENSION_ID,
             "target": str(target),
             "files": list(source_bytes),
             "host_map_issues": host_map_issues,
+            "epic_managed": epic_managed,
+            "minigalaxy_managed": minigalaxy_managed,
+            "staging_folders": staging_folders,
         }
 
     backups = []
@@ -614,6 +1014,18 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
 
+    try:
+        epic_managed = refresh_epic_managed_games(str(prefix_path), home=home)
+    except Exception as exc:  # pragma: no cover - wrapper never raises
+        epic_managed = {"status": "error", "reason": str(exc)}
+    try:
+        minigalaxy_managed = refresh_minigalaxy_managed_games(str(prefix_path), home=home)
+    except Exception as exc:  # pragma: no cover - wrapper never raises
+        minigalaxy_managed = {"status": "error", "reason": str(exc)}
+    try:
+        staging_folders = ensure_staging_folders(str(prefix_path))
+    except Exception as exc:  # pragma: no cover - helper never raises
+        staging_folders = {"status": "error", "reason": str(exc), "created": []}
     return {
         "status": "installed",
         "extension_id": EXTENSION_ID,
@@ -622,6 +1034,9 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
         "source": str(source),
         "backups": backups,
         "host_map_issues_repaired": host_map_issues,
+        "epic_managed": epic_managed,
+        "minigalaxy_managed": minigalaxy_managed,
+        "staging_folders": staging_folders,
     }
 
 
@@ -648,7 +1063,7 @@ def remove_extension(prefix_path):
 
     removed = []
     skipped = []
-    for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE, LUTRIS_DISCOVERY_FILE):
+    for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE, LUTRIS_DISCOVERY_FILE, BOTTLES_DISCOVERY_FILE):
         package_file = target / name
         if package_file.is_symlink() or not package_file.exists():
             continue
@@ -846,6 +1261,60 @@ def refresh_lutris_snapshot(prefix_path, install_dir=None):
         target.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{LUTRIS_DISCOVERY_FILE}.", suffix=".tmp", dir=str(target)
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, snapshot_path)
+        finally:
+            try:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+            except OSError:
+                pass
+    except OSError as exc:
+        return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
+    return {
+        "status": "written",
+        "target": str(snapshot_path),
+        "game_count": len(snapshot.get("games") or []),
+    }
+
+
+def refresh_bottles_snapshot(prefix_path, base_dir=None):
+    """Best-effort refresh of the managed Bottles discovery snapshot.
+
+    Writes ``bottles-discovery.json`` into the installed OVLS extension dir.
+    Returns a status dict; never raises for missing Bottles/games/prefix mapping.
+    """
+    try:
+        _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
+    except (OSError, ValueError) as exc:
+        return {"status": "unresolved", "reason": str(exc)}
+    target = plugins_dir / EXTENSION_ID
+    if target.is_symlink() or not target.is_dir():
+        return {"status": "not_installed", "target": str(target)}
+    snapshot_path = target / BOTTLES_DISCOVERY_FILE
+    if snapshot_path.is_symlink() or (snapshot_path.exists() and not snapshot_path.is_file()):
+        return {"status": "invalid_managed_file", "target": str(snapshot_path)}
+    existing = _read_installed_file(target, BOTTLES_DISCOVERY_FILE)
+    try:
+        snapshot = bottles.build_discovery_snapshot(prefix_path, base_dir=base_dir)
+        payload = _bottles_snapshot_bytes(prefix_path, existing_bottles=existing, snapshot=snapshot)
+    except Exception as exc:
+        return {"status": "error", "reason": str(exc), "target": str(snapshot_path)}
+    if existing == payload:
+        return {
+            "status": "unchanged",
+            "target": str(snapshot_path),
+            "game_count": len(snapshot.get("games") or []),
+        }
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{BOTTLES_DISCOVERY_FILE}.", suffix=".tmp", dir=str(target)
         )
         try:
             with os.fdopen(fd, "wb") as handle:

@@ -21,8 +21,10 @@ This checks:
 - **NXM handler**: the `nxm://` protocol handler is registered correctly
 - **Steam non-Steam shortcut**: for Steam prefixes, whether the existing Vortex shortcut was integrated; `skipped` means no matching shortcut was found, `attention_required` means the file could not be integrated or parsed. A pending restore is retried by Install / Update, not by Verify. A running Steam is handled before Install / Update: waiting too long cancels the whole operation.
 - **Steam Library artwork**: for Steam prefixes, whether the four appid-prefixed PNGs are present in that Steam user's `config/grid/`; reported as `skipped` when no matching shortcut exists or the artwork is not installed/available, or `attention_required` when the artwork cannot be read
-- **Heroic shortcut**: for Heroic prefixes, whether the existing Heroic sideload Vortex entry is integrated; reported as not applicable for Steam and Lutris prefixes
-- **Lutris entry and pre-launch hook**: for Lutris prefixes, whether the existing Lutris entry and the OVLS pre-launch hook are integrated; reported as not applicable for Steam and Heroic prefixes
+- **Heroic shortcut**: for Heroic prefixes, whether the existing Heroic sideload Vortex entry is integrated; reported as not applicable for non-Heroic prefixes
+- **Lutris entry and pre-launch hook**: for Lutris prefixes, whether the existing Lutris entry and the OVLS pre-launch hook are integrated; reported as not applicable unless the prefix is Lutris-managed
+- **Bottles entry, artwork, pre-launch hook and environment**: for Bottles prefixes, whether the existing Bottles entry and its managed fields (visible name, cover, and for classic bottles the pre-launch hook and globalization environment variable) are integrated; reported as not applicable for non-Bottles prefixes
+- **Discovery data**: the Heroic, Lutris and Bottles discovery snapshots (`heroic_discovery_snapshot`, `lutris_discovery_snapshot`, `bottles_discovery_snapshot`) are refreshed during verify, and for Steam prefixes standalone Epic/Minigalaxy managed discovery data (`epic_managed_discovery`, `minigalaxy_managed_discovery`) is synced when applicable. The graphical Verify also lists the Bottles discovery snapshot, pre-launch hook and globalization environment statuses for a Bottles prefix
 - **Steam library**: checked by verification and included in command-line JSON (`installation.steam_library`); not shown as a separate line in the graphical installer or OVLS Manager
 
 For most problems, run **Install / Update** from OVLS Manager or `bash install.sh update` to repair the installation. This is **not** guaranteed for the Extension `host.json` states described below.
@@ -34,6 +36,8 @@ OVLS Manager includes a prefix check as part of **Install / Update** and **Verif
 - The prefix directory exists
 - The prefix contains `pfx/drive_c/users` (a valid Proton prefix structure)
 - `Vortex.exe` exists at `pfx/drive_c/Program Files/Vortex/Vortex.exe`
+
+A classic Bottles bottle is the exception: it keeps `drive_c` directly at the bottle root (no `pfx/`) and is accepted when Bottles owns the prefix.
 
 If any check fails, OVLS Manager will show an error message explaining what is wrong.
 
@@ -61,17 +65,20 @@ OVLS writes logs to the following locations:
 
 | Log | Location | What it contains |
 |-----|----------|------------------|
-| Vortex log | `<prefix>/pfx/drive_c/users/<user>/AppData/Roaming/Vortex/vortex.log` | Vortex application log; OVLS extension lines start with `OVLS9` |
+| Vortex log | `<prefix>/pfx/drive_c/users/<user>/AppData/Roaming/Vortex/vortex.log` (classic Bottles bottles: `<bottle>/drive_c/users/<user>/…`) | Vortex application log; OVLS extension lines start with `OVLS9` |
 | OVLS launch log | `$XDG_STATE_HOME/ovls/launch.log` (typically `~/.local/state/ovls/launch.log`) | Vortex launch and Proton output |
 | OVLS NXM log | `$XDG_DATA_HOME/ovls/nxm.log` (typically `~/.local/share/ovls/nxm.log`) | Vortex output for `nxm://` links |
-| OVLS NXM direct log | `$XDG_DATA_HOME/ovls/nxm-direct.log` | Output of the direct NXM fallback launch for Heroic/Lutris; overwritten on each launch, no rotated copies |
+| OVLS NXM direct log | `$XDG_DATA_HOME/ovls/nxm-direct.log` | Output of the direct NXM fallback launch for Heroic/Lutris/Bottles; overwritten on each launch, no rotated copies |
 | Heroic discovery watcher log | `$XDG_STATE_HOME/ovls/refresh-heroic-discovery-<hash>.log` (typically `~/.local/state/ovls/refresh-heroic-discovery-<hash>.log`) | Diagnostics for the Heroic discovery watcher (single-run refresh loop while Vortex runs for a Heroic prefix) |
 | Heroic discovery watcher lock | `$XDG_STATE_HOME/ovls/refresh-heroic-discovery-<hash>.lock` (same directory) | Per-prefix single-instance lock for the watcher |
 | Lutris discovery watcher log/lock | `$XDG_STATE_HOME/ovls/refresh-lutris-discovery-<hash>.log` / `.lock` | Same diagnostics and single-instance lock for the Lutris discovery watcher |
+| Bottles discovery watcher log/lock | `$XDG_STATE_HOME/ovls/refresh-bottles-discovery-<hash>.log` / `.lock` | Same diagnostics and single-instance lock for the Bottles discovery watcher |
+| Epic discovery watcher log/lock | `$XDG_STATE_HOME/ovls/refresh-epic-discovery-<hash>.log` / `.lock` | Same diagnostics and single-instance lock for the standalone Epic discovery watcher (Steam prefixes only) |
+| Minigalaxy discovery watcher log/lock | `$XDG_STATE_HOME/ovls/refresh-minigalaxy-discovery-<hash>.log` / `.lock` | Same diagnostics and single-instance lock for the standalone Minigalaxy discovery watcher (Steam prefixes only) |
 | Watcher launch log | `$XDG_STATE_HOME/ovls/watcher-launch.log` | Output of the managed pre-launch refresher script (trimmed in place when it grows past 512 KB) |
 | OVLS package log | `$XDG_DATA_HOME/ovls/ovls/ovls.log` (default `~/.local/share/ovls/ovls/ovls.log` when `XDG_DATA_HOME` is unset) | OVLS package manager log (currently no records) |
 
-The OVLS launch and NXM logs are limited to 1 MB each, with two rotated copies (`launch.log.1`, `launch.log.2`, and the same for `nxm.log`). The Heroic and Lutris discovery watcher logs are bounded (trimmed in place when they grow past 512 KB, keeping the last 128 KB). Older output is discarded automatically. Uninstall removes OVLS launch/NXM logs and their rotated copies, and also removes owned Heroic and Lutris watcher files (`refresh-heroic-discovery-*.log/.lock`, `refresh-lutris-discovery-*.log/.lock`, watcher temp leftovers, and `watcher-launch.log*`) from the OVLS state directory.
+The OVLS launch and NXM logs are limited to 1 MB each, with two rotated copies (`launch.log.1`, `launch.log.2`, and the same for `nxm.log`). The Heroic, Lutris, Bottles, Epic and Minigalaxy discovery watcher logs are bounded (trimmed in place when they grow past 512 KB, keeping the last 128 KB). Older output is discarded automatically. Uninstall removes OVLS launch/NXM logs and their rotated copies, and also removes owned watcher files for all five discovery integrations (`refresh-heroic-discovery-*.log/.lock`, `refresh-lutris-discovery-*.log/.lock`, `refresh-bottles-discovery-*.log/.lock`, `refresh-epic-discovery-*.log/.lock`, `refresh-minigalaxy-discovery-*.log/.lock`, watcher temp leftovers, and `watcher-launch.log*`) from the OVLS state directory.
 
 ## Common problems and solutions
 
@@ -92,7 +99,7 @@ This means your staging folder is on a different filesystem volume than your gam
 
 ### Vortex.exe not found in prefix
 
-OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe` in your selected prefix. OVLS accepts a prefix from the config, a known location, the Steam `compatdata/*` scan in the main root and in mounted additional libraries, Heroic configuration or Lutris installations only when both `pfx/drive_c/users/` and `Vortex.exe` are present. If nothing is found, Install offers a directory chooser; **Select Vortex prefix (pfx)** always opens it. **Solution:** Install the official Vortex by adding `vortex-setup-*.exe` as a non-Steam game and running it once with a Proton compatibility tool (DW-Proton or GE-Proton are recommended, but not required), or pass `--prefix /path/to/compatdata` explicitly. If another valid prefix is already installed, open **Select Vortex prefix (pfx)** and select its directory manually. **Select Vortex prefix (pfx)** opens a system dialog for manual directory selection and does not use the automatic list of found prefixes.
+OVLS could not find `Vortex.exe` at `pfx/drive_c/Program Files/Vortex/Vortex.exe` in your selected prefix. OVLS accepts a prefix from the config, a known location, the Steam `compatdata/*` scan in Native and Flatpak Steam roots and in mounted additional libraries, Heroic configuration, Lutris installations or Bottles installations only when both `pfx/drive_c/users/` and `Vortex.exe` are present — except a classic Bottles bottle, which keeps `drive_c` at the bottle root and is accepted when Bottles owns it. If nothing is found, Install offers a directory chooser; **Select Vortex prefix (pfx)** always opens it. **Solution:** Install the official Vortex by adding `vortex-setup-*.exe` as a non-Steam game and running it once with a Proton compatibility tool (DW-Proton or GE-Proton are recommended, but not required), or pass `--prefix /path/to/compatdata` explicitly. If another valid prefix is already installed, open **Select Vortex prefix (pfx)** and select its directory manually. **Select Vortex prefix (pfx)** opens a system dialog for manual directory selection and does not use the automatic list of found prefixes.
 
 ### Heroic Epic / GOG games are not detected in Vortex
 
@@ -101,6 +108,14 @@ If a Heroic Epic or GOG game is not shown in Vortex as expected, run **Install /
 ### Lutris GOG / Epic games are not detected in Vortex
 
 If a Lutris GOG or Epic game is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). Check the Lutris discovery watcher log (`refresh-lutris-discovery-*` in the OVLS state directory) for skipped entries and their reasons. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+
+### Bottles games are not detected in Vortex
+
+If a game installed through Bottles is not shown in Vortex as expected, run **Install / Update** from OVLS Manager or `bash install.sh update` to refresh discovery again. Vortex also needs a matching game extension for that title (it can be installed later). Check the Bottles discovery watcher log (`refresh-bottles-discovery-*` in the OVLS state directory) for skipped entries and their reasons. When reporting an issue, do not share personal file paths or secrets from logs unless necessary.
+
+### Standalone Epic / Minigalaxy games are not detected in Vortex
+
+Standalone Epic Games Launcher and Minigalaxy discovery runs only for a Steam-managed Vortex prefix; for Heroic, Lutris or Bottles prefixes it is skipped by design. For a Steam prefix, run **Install / Update** to resync the managed discovery data, and check the relevant watcher log (`refresh-epic-discovery-*` or `refresh-minigalaxy-discovery-*`). A missing or unreadable standalone client never deletes managed records, so stale entries can remain until the client is readable again. Vortex also needs a matching Epic/GOG game extension for the title.
 
 ### NXM links do not open in Vortex
 

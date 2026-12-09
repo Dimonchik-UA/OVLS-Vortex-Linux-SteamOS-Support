@@ -287,6 +287,44 @@ async function main() {
     await wait(1300);
     assert.strictEqual(harness.errors.length, 1, 'unapplied action must surface an error');
 
+    // Missing staging folder at the expected target (removed between
+    // sessions): recreate folder + tag so activators stop failing ENOENT.
+    harness = makeContext(makeState({ stagingPath: target }));
+    const ioHeal = makeFakeFs();
+    internals.ensureStagingFolder(harness.context, harness.context.api.getState(), hostFile, ioHeal);
+    assert.deepStrictEqual(ioHeal.dirs, [target], 'missing staging folder must be recreated');
+    assert.strictEqual(
+      ioHeal.files[tagPath],
+      JSON.stringify({ instance: 'instance-1', game: 'cyberpunk2077' })
+    );
+
+    // Same heal under a v2 volumes host file.
+    const healV2Host = makeV2HostFile(tmp, MODS_ROOT, [
+      { anchor: 'Z:\\home\\deck', modsRoot: MODS_ROOT }
+    ], 'host-heal-v2.json');
+    harness = makeContext(makeState({ stagingPath: target }));
+    const ioHealV2 = makeFakeFs();
+    internals.ensureStagingFolder(harness.context, harness.context.api.getState(), healV2Host, ioHealV2);
+    assert.deepStrictEqual(ioHealV2.dirs, [target], 'v2 missing staging folder must be recreated');
+
+    // Existing tag from another instance: never overwritten by the heal.
+    harness = makeContext(makeState({ stagingPath: target }));
+    const ioKeep = makeFakeFs({
+      existing: { [tagPath]: '{"instance":"other-instance","game":"cyberpunk2077"}' }
+    });
+    internals.ensureStagingFolder(harness.context, harness.context.api.getState(), hostFile, ioKeep);
+    assert.strictEqual(
+      ioKeep.files[tagPath],
+      '{"instance":"other-instance","game":"cyberpunk2077"}',
+      'existing tag must be preserved by the heal'
+    );
+
+    // Staging configured elsewhere: no recreation.
+    harness = makeContext(makeState());
+    const ioElsewhere = makeFakeFs();
+    internals.ensureStagingFolder(harness.context, harness.context.api.getState(), hostFile, ioElsewhere);
+    assert.deepStrictEqual(ioElsewhere.dirs, [], 'no recreation when staging path differs');
+
     // A stale own notification disappears when the problem is gone.
     internals.resetOfferedStagingFixes();
     harness = makeContext(makeState({ notifications: [{ id: NOTIFICATION_ID }] }));

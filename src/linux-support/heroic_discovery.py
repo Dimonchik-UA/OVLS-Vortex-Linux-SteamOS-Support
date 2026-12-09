@@ -275,6 +275,10 @@ MANAGED_MARKER_VALUE = "1"
 GOG_GAMES_KEY = r"Software\Wow6432Node\GOG.com\Games"
 GOG_CLIENT_KEY = r"Software\Wow6432Node\GOG.com\GalaxyClient\paths"
 EPIC_LAUNCHER_KEY = r"Software\Epic Games\EpicGamesLauncher"
+# Standalone Epic (epic.py, Steam environment only) owns manifest files
+# with this prefix in the same managed Manifests directory. Heroic
+# cleanup must never remove them; each source cleans up only its own.
+STANDALONE_EPIC_MANIFEST_PREFIX = "ovls-epic-"
 
 
 def managed_data_dir(home=None):
@@ -578,6 +582,11 @@ def cleanup_managed_games(
         for path in sorted(manifests.glob("*.item")):
             if path.is_symlink() or not path.is_file():
                 continue
+            if path.name.startswith(STANDALONE_EPIC_MANIFEST_PREFIX):
+                # Owned by standalone Epic (Steam environment): Heroic
+                # cleanup never removes another source's records.
+                result["epic_kept"].append(str(path))
+                continue
             if path.stem in keep_epic:
                 result["epic_kept"].append(str(path))
                 continue
@@ -624,6 +633,10 @@ def cleanup_managed_games(
     if not dry_run:
         remaining_gog = registry.find_sections_with_value(
             prefix, GOG_GAMES_KEY, MANAGED_MARKER_NAME, MANAGED_MARKER_VALUE
+        ) or registry.find_sections_with_value(
+            # Existence only: standalone Minigalaxy sections keep the
+            # shared client value alive; their data is never read here.
+            prefix, GOG_GAMES_KEY, MANAGED_MARKER_NAME, "minigalaxy"
         )
         remaining_epic = (
             [
@@ -634,37 +647,43 @@ def cleanup_managed_games(
             if manifests.is_dir()
             else []
         )
-        if not remaining_gog and not remaining_epic:
-            z_root = filesystem.wine_z_root(str(prefix))
-            shared_checks = (
-                (
-                    "epic_appdata_path",
-                    EPIC_LAUNCHER_KEY,
-                    "AppDataPath",
-                    filesystem.wine_path_from_host(epic_managed_dir(managed), z_root)
-                    if z_root is not None
-                    else None,
-                ),
-                (
-                    "gog_client",
-                    GOG_CLIENT_KEY,
-                    "client",
-                    filesystem.wine_path_from_host(gog_managed_dir(managed), z_root)
-                    if z_root is not None
-                    else None,
-                ),
-            )
-            for label, section, name, expected in shared_checks:
-                if not expected:
-                    continue
-                try:
-                    reg = registry.remove_value(prefix, section, name, expected)
-                except registry.RegistryError as exc:
-                    result["errors"].append(
-                        {"runner": label, "section": section, "reason": str(exc)}
-                    )
-                    continue
-                result["shared"][label] = reg.get("action")
+        # Each shared value is gated only on its own store: a remaining
+        # Epic manifest must not keep the GOG client alive (and vice
+        # versa); the other source's own cleanup removes its value last.
+        z_root = filesystem.wine_z_root(str(prefix))
+        shared_checks = (
+            (
+                "epic_appdata_path",
+                EPIC_LAUNCHER_KEY,
+                "AppDataPath",
+                filesystem.wine_path_from_host(epic_managed_dir(managed), z_root)
+                if z_root is not None
+                else None,
+                not remaining_epic,
+            ),
+            (
+                "gog_client",
+                GOG_CLIENT_KEY,
+                "client",
+                filesystem.wine_path_from_host(gog_managed_dir(managed), z_root)
+                if z_root is not None
+                else None,
+                not remaining_gog,
+            ),
+        )
+        for label, section, name, expected, store_empty in shared_checks:
+            if not store_empty:
+                continue
+            if not expected:
+                continue
+            try:
+                reg = registry.remove_value(prefix, section, name, expected)
+            except registry.RegistryError as exc:
+                result["errors"].append(
+                    {"runner": label, "section": section, "reason": str(exc)}
+                )
+                continue
+            result["shared"][label] = reg.get("action")
     return result
 
 

@@ -8,7 +8,7 @@ To contribute to OVLS, you will need:
 
 - **Linux** (SteamOS 3.x Desktop Mode or compatible Linux distribution)
 - **Python 3.14** — the version pinned by CI (`actions/setup-python@v7`); OVLS is written in Python 3
-- **Steam** and **official Vortex** installed in a Proton prefix
+- **A launcher managing a test Vortex prefix** (Steam for Steam prefixes; Heroic, Lutris and Bottles fixtures are covered by the test suites) — CI itself runs headless and needs no launcher installed
 - **Proton-GE** (preferring "latest") and **DW-Proton Latest** for testing; **Proton 11.0** as fallback (Proton 11.0, Hotfix, Experimental showed window issues in testing; DW-Proton Latest and Proton-GE Latest worked normally)
 - **kdialog** or **zenity** (for graphical dialogs; CLI works without either)
 - **Git** — for version control of the project repository
@@ -53,7 +53,7 @@ Before contributing, read the following documentation:
 
 Before submitting changes:
 
-- Run `bash install.sh verify` from the installer package to check installation integrity
+- After building the package (`python3 scripts/build_package.py --archive`), run `bash install.sh verify` from the built `dist/OVLS Installer` folder to check installation integrity
 - Test Vortex launch through OVLS
 - Test Extension installation and removal
 - Test NXM handler registration

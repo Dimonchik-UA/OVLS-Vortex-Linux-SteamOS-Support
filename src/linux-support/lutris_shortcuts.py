@@ -210,21 +210,28 @@ def _read_flag(db_path, game_id, column):
 
 
 def _set_flag(db_path, game_id, column, value):
-    """Set one flag for one game only. Returns True on success."""
+    """Set one flag for one game only. Returns True only when verified."""
     if not db_path or game_id is None or not column:
+        return False
+    try:
+        expected = int(value)
+    except (TypeError, ValueError):
         return False
     try:
         connection = sqlite3.connect(str(db_path), timeout=5)
         try:
-            connection.execute(
-                "UPDATE games SET %s = ? WHERE id = ?" % column, (int(value), game_id)
+            cursor = connection.execute(
+                "UPDATE games SET %s = ? WHERE id = ?" % column, (expected, game_id)
             )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False
             connection.commit()
         finally:
             connection.close()
-        return True
     except (sqlite3.Error, OSError):
         return False
+    return _read_flag(db_path, game_id, column) == expected
 
 
 def _read_game_name(db_path, game_id):
@@ -242,20 +249,45 @@ def _read_game_name(db_path, game_id):
         return None
 
 
+def _read_game_name_state(db_path, game_id):
+    """Return ``(row_exists, name)``; unreadable DB counts as missing."""
+    if not db_path or game_id is None:
+        return False, None
+    uri = "file:%s?mode=ro" % urllib.parse.quote(str(Path(db_path)))
+    try:
+        connection = sqlite3.connect(uri, uri=True, timeout=5)
+        try:
+            row = connection.execute("SELECT name FROM games WHERE id = ?", (game_id,)).fetchone()
+        finally:
+            connection.close()
+        return (row is not None), (row[0] if row else None)
+    except (sqlite3.Error, OSError):
+        return False, None
+
+
 def _set_game_name(db_path, game_id, value):
-    """Rename one game only. Returns True on success."""
-    if not db_path or game_id is None or not value:
+    """Rename one game only. Returns True only when verified.
+
+    An empty string is a valid original name; ``None`` is ambiguous
+    (missing row / unreadable DB / NULL capture) and is refused here.
+    """
+    if not db_path or game_id is None or value is None:
         return False
     try:
         connection = sqlite3.connect(str(db_path), timeout=5)
         try:
-            connection.execute("UPDATE games SET name = ? WHERE id = ?", (value, game_id))
+            cursor = connection.execute(
+                "UPDATE games SET name = ? WHERE id = ?", (value, game_id)
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False
             connection.commit()
         finally:
             connection.close()
-        return True
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, TypeError, ValueError):
         return False
+    return _read_game_name(db_path, game_id) == value
 
 
 def _sync_name(entry, game):
@@ -532,7 +564,11 @@ def status(prefix=None, install_dir=None):
 def restore(prefix=None, install_dir=None):
     """Restore the original Lutris entry values for ``prefix``.
 
-    Values changed by the user after OVLS set them are left untouched.
+    Each managed field is restored only when its current value is still the
+    OVLS-managed value captured in the baseline. User-modified fields are
+    kept and reported in ``skipped``. A field that cannot be restored or
+    verified keeps its baseline entry and makes the whole result
+    ``attention_required``; backups are deleted only after a verified write.
     """
     baseline = _load_baseline()
     if baseline is None:
@@ -540,95 +576,196 @@ def restore(prefix=None, install_dir=None):
     target = _resolved(prefix) if prefix else None
     restored = []
     skipped = []
+    failures = []
+
+    def fail(key, reason):
+        skipped.append({"config": key, "reason": reason})
+        failures.append({"config": key, "reason": reason})
+
     for key in sorted(baseline["entries"]):
         entry = baseline["entries"][key]
         if not _entry_matches(entry, target):
             continue
-        config_path = Path(key)
-        current_exe = lutris._read_game_config(config_path).get("exe") if config_path.is_file() else None
-        managed_exe = entry.get("managed_exe")
-        if managed_exe and config_path.is_file() and current_exe != managed_exe:
-            skipped.append({"config": key, "reason": "user_modified_exe"})
-        elif managed_exe and config_path.is_file():
-            original = entry.get("original_exe") or {}
-            lutris.set_yaml_field(
-                config_path, "game", "exe", original.get("value") if original.get("present") else None
-            )
+        entry_failed = False
 
+        def record_failure(reason, _key=key):
+            nonlocal entry_failed
+            entry_failed = True
+            fail(_key, reason)
+
+        # --- exe (YAML field, independent) ---
+        config_path = Path(key)
+        managed_exe = entry.get("managed_exe")
+        if managed_exe:
+            if not config_path.is_file():
+                record_failure("restore_failed_exe")
+            else:
+                current_exe = lutris._read_game_config(config_path).get("exe")
+                if current_exe != managed_exe:
+                    skipped.append({"config": key, "reason": "user_modified_exe"})
+                else:
+                    original = entry.get("original_exe") or {}
+                    expected_exe = original.get("value") if original.get("present") else None
+                    try:
+                        wrote = lutris.set_yaml_field(
+                            config_path, "game", "exe", expected_exe
+                        )
+                        readback_exe = lutris._read_game_config(config_path).get("exe")
+                    except Exception:
+                        wrote = False
+                        readback_exe = None
+                    if readback_exe != expected_exe or not (wrote or expected_exe == managed_exe):
+                        record_failure("restore_failed_exe")
+
+        # --- icon (file, independent) ---
         icon = entry.get("icon") or {}
         icon_target, icon_sha = icon.get("path"), icon.get("managed_sha")
         if icon_target and icon_sha:
-            if _sha256(icon_target) != icon_sha:
+            icon_backup = icon.get("backup")
+            target_sha = _sha256(icon_target)
+            if target_sha is None and not icon_backup:
+                pass  # Managed icon already gone and no original to restore.
+            elif target_sha is not None and target_sha != icon_sha:
                 skipped.append({"config": key, "reason": "user_modified_icon"})
-            else:
-                backup = icon.get("backup")
-                if backup and Path(backup).is_file():
-                    _write_atomic(icon_target, Path(backup).read_bytes())
-                    try:
-                        Path(backup).unlink()
-                    except OSError:
-                        pass
+            elif icon_backup:
+                backup_path = Path(icon_backup)
+                if not backup_path.is_file():
+                    record_failure("restore_failed_icon")
                 else:
                     try:
-                        Path(icon_target).unlink()
-                    except OSError:
-                        pass
+                        backup_data = backup_path.read_bytes()
+                        _write_atomic(icon_target, backup_data)
+                        verified = _sha256(icon_target) == hashlib.sha256(backup_data).hexdigest()
+                    except Exception:
+                        verified = False
+                    if not verified:
+                        record_failure("restore_failed_icon")
+                    else:
+                        try:
+                            backup_path.unlink()
+                        except OSError:
+                            record_failure("restore_failed_icon")
+            else:
+                try:
+                    Path(icon_target).unlink()
+                    removed = not Path(icon_target).exists()
+                except OSError:
+                    removed = False
+                if not removed:
+                    record_failure("restore_failed_icon")
 
+        # --- media: file + DB flag are one coupled managed unit ---
         for kind in MEDIA_KINDS:
             media = entry.get(kind) or {}
             media_target, media_sha = media.get("path"), media.get("managed_sha")
             if not media_target or not media_sha:
                 continue
-            if _sha256(media_target) != media_sha:
+            target_sha = _sha256(media_target)
+            backups = list(media.get("backups") or [])
+            file_state = None  # "user_modified" | "restored" | "failed"
+            if target_sha is not None and target_sha != media_sha:
                 skipped.append({"config": key, "reason": f"user_modified_{kind}"})
-                # The file is the user's, but the DB flag is still OVLS's.
-                db = media.get("db") or {}
-                if db.get("path") and db.get("game_id") is not None:
-                    _set_flag(
-                        db["path"], db["game_id"],
-                        db.get("column") or MEDIA_KINDS[kind]["flag"],
-                        db.get("original") or 0,
-                    )
+                file_state = "user_modified"
+            elif target_sha is None and not backups:
+                file_state = "restored"  # Already gone; nothing to restore.
+            else:
+                file_state = "restored"
+                if any(not Path(backup).is_file() for backup in backups):
+                    record_failure(f"restore_failed_{kind}")
+                    file_state = "failed"
+                if target_sha is not None and file_state != "failed":
+                    try:
+                        Path(media_target).unlink()
+                        removed = not Path(media_target).exists()
+                    except OSError:
+                        removed = False
+                    if not removed:
+                        record_failure(f"restore_failed_{kind}")
+                        file_state = "failed"
+                if file_state != "failed":
+                    for backup in backups:
+                        backup_path = Path(backup)
+                        restore_target = Path(media_target).with_suffix(backup_path.suffix)
+                        try:
+                            backup_data = backup_path.read_bytes()
+                            _write_atomic(restore_target, backup_data)
+                            verified = _sha256(restore_target) == hashlib.sha256(backup_data).hexdigest()
+                        except Exception:
+                            verified = False
+                        if not verified:
+                            record_failure(f"restore_failed_{kind}")
+                            file_state = "failed"
+                            break
+                        try:
+                            backup_path.unlink()
+                        except OSError:
+                            record_failure(f"restore_failed_{kind}")
+                            file_state = "failed"
+                            break
+            if file_state == "failed":
                 continue
-            try:
-                Path(media_target).unlink()
-            except OSError:
-                pass
-            for backup in media.get("backups") or []:
-                backup_path = Path(backup)
-                if not backup_path.is_file():
-                    continue
-                restore_target = Path(media_target).with_suffix(backup_path.suffix)
-                _write_atomic(restore_target, backup_path.read_bytes())
-                try:
-                    backup_path.unlink()
-                except OSError:
-                    pass
+            if file_state == "user_modified":
+                # The user's media file stays; its flag describes that file,
+                # so the flag is not reset either.
+                continue
             db = media.get("db") or {}
             if db.get("path") and db.get("game_id") is not None:
-                _set_flag(
-                    db["path"], db["game_id"], db.get("column") or MEDIA_KINDS[kind]["flag"],
-                    db.get("original") or 0,
-                )
+                column = db.get("column") or MEDIA_KINDS[kind]["flag"]
+                current_flag = _read_flag(db["path"], db["game_id"], column)
+                original_flag = db.get("original")
+                if current_flag is None or original_flag is None:
+                    record_failure(f"restore_failed_{kind}_flag")
+                elif current_flag != 1:
+                    skipped.append({"config": key, "reason": f"user_modified_{kind}_flag"})
+                else:
+                    try:
+                        original_value = int(original_flag)
+                    except (TypeError, ValueError):
+                        original_value = None
+                    if original_value not in (0, 1):
+                        record_failure(f"restore_failed_{kind}_flag")
+                    elif not _set_flag(db["path"], db["game_id"], column, original_value):
+                        record_failure(f"restore_failed_{kind}_flag")
 
+        # --- visible name (DB field, independent) ---
         name = entry.get("name") or {}
         if name.get("managed") and name.get("db"):
-            current = _read_game_name(name["db"]["path"], name["db"]["game_id"])
-            if current is not None and current != name["managed"]:
+            db_path = name["db"].get("path")
+            game_id = name["db"].get("game_id")
+            row_exists, current_name = _read_game_name_state(db_path, game_id)
+            if not row_exists:
+                record_failure("restore_failed_name")
+            elif current_name != name["managed"]:
                 skipped.append({"config": key, "reason": "user_modified_name"})
-            elif name.get("original"):
-                _set_game_name(name["db"]["path"], name["db"]["game_id"], name["original"])
-        restored.append({"config": key})
-        del baseline["entries"][key]
+            elif name.get("original") is None:
+                record_failure("restore_failed_name")
+            elif not _set_game_name(db_path, game_id, name["original"]):
+                record_failure("restore_failed_name")
 
+        if not entry_failed:
+            restored.append({"config": key})
+            del baseline["entries"][key]
+
+    baseline_error = None
     if baseline["entries"]:
         try:
             _save_baseline(baseline)
-        except OSError:
-            pass
+        except OSError as exc:
+            baseline_error = f"baseline_write_failed:{exc}"
     else:
         try:
             baseline_path().unlink()
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as exc:
+            baseline_error = f"baseline_remove_failed:{exc}"
+
+    if failures or baseline_error:
+        reason = baseline_error or failures[0]["reason"]
+        return {
+            "status": "attention_required",
+            "reason": reason,
+            "restored": restored,
+            "skipped": skipped,
+        }
     return {"status": "ok", "restored": restored, "skipped": skipped}

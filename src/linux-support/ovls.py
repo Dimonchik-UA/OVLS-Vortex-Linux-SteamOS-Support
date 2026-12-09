@@ -25,6 +25,9 @@ import setup_ui
 import shortcuts
 import heroic_watcher
 import lutris_watcher
+import bottles_watcher
+import epic_watcher
+import minigalaxy_watcher
 
 DEFAULT_EXTENSION = str(layout.ROOT / layout.EXTENSION_TREE)
 
@@ -72,6 +75,8 @@ def cmd_launch(args):
             return _run_heroic_vortex(args.prefix, args.vortex, vortex_args=extra_args)
         if _is_lutris_vortex_prefix(args.prefix):
             return _run_lutris_vortex(args.prefix, args.vortex, vortex_args=extra_args)
+        if _is_bottles_vortex_prefix(args.prefix):
+            return _run_bottles_vortex(args.prefix, args.vortex, vortex_args=extra_args)
 
         return proton.launch_vortex(
             args.proton or _default_proton(args.prefix),
@@ -96,6 +101,10 @@ def _is_heroic_vortex_prefix(prefix):
 
 def _is_lutris_vortex_prefix(prefix):
     return package._is_lutris_vortex_prefix(prefix)
+
+
+def _is_bottles_vortex_prefix(prefix):
+    return package._is_bottles_vortex_prefix(prefix)
 
 
 def _heroic_nxm_launch_url(app_name, uri):
@@ -201,7 +210,13 @@ def _vortex_running_in_prefix(prefix):
                     return True
                 # Lutris uses the prefix itself; only relevant when there is
                 # no pfx entry (with pfx -> . both paths already match above).
-                if wineprefix_real == target_prefix and not os.path.exists(str(prefix_path / "pfx")):
+                # Bottles uses the prefix itself as WINEPREFIX too: classic
+                # bottles have no pfx/, UMU prefixes keep pfx/ inside but
+                # are Bottles-owned.
+                if wineprefix_real == target_prefix and (
+                    not os.path.exists(str(prefix_path / "pfx"))
+                    or _is_bottles_vortex_prefix(prefix_path)
+                ):
                     return True
         except Exception:
             continue
@@ -442,6 +457,38 @@ def _run_lutris_vortex(prefix, vortex_exe, vortex_args=None):
     return subprocess.run(cmd, env=env, check=False).returncode
 
 
+def _spawn_bottles_vortex(prefix, vortex_args=None, log_path=None, vortex_exe=None, uri=None):
+    """Detached Bottles launch. Uses bottles-cli for the owning entry."""
+    import bottles
+    prefix = Path(prefix).expanduser()
+    args = [str(a) for a in (vortex_args or []) if str(a)]
+    if uri:
+        if "-d" not in args:
+            args = ["-d", str(uri)] + args
+        elif str(uri) not in args:
+            index = args.index("-d")
+            args = args[: index + 1] + [str(uri)] + args[index + 1:]
+    cmd, env = bottles.runner_command(prefix, executable=vortex_exe, arguments=args)
+    return _spawn_detached(cmd, env, log_path)
+
+
+def _run_bottles_vortex(prefix, vortex_exe, vortex_args=None):
+    """Foreground Bottles launch for cmd_launch.
+
+    Runs Vortex through the Bottles entry that owns the prefix
+    (``bottles-cli run`` for a classic bottle, ``bottles-cli umu run``
+    for a UMU game), without any Steam dependency.
+    """
+    import subprocess
+    import bottles
+    prefix = Path(prefix).expanduser()
+    exe = Path(vortex_exe).expanduser() if vortex_exe else None
+    if exe is not None and not exe.is_file():
+        raise ValueError(f"Vortex.exe not found: {exe}")
+    cmd, env = bottles.runner_command(prefix, executable=str(exe) if exe else None, arguments=vortex_args)
+    return subprocess.run(cmd, env=env, check=False).returncode
+
+
 def cmd_nxm(args):
     uri = (args.uri or "").strip()
     if not uri.lower().startswith("nxm://"):
@@ -531,6 +578,51 @@ def cmd_nxm(args):
                     "status": "launched",
                     "uri": uri,
                     "handler": "lutris_direct",
+                    "prefix": str(prefix),
+                })
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        except (OSError, ValueError) as exc:
+            print(f"NXM handler failed: {exc}", file=sys.stderr)
+            return 2
+
+    if _is_bottles_vortex_prefix(prefix):
+        try:
+            if _vortex_running_in_prefix(prefix):
+                try:
+                    result = _write_pending_nxm(prefix, uri)
+                    result.update({
+                        "status": "queued",
+                        "uri": uri,
+                        "handler": "bottles_extension_handoff",
+                        "prefix": str(prefix),
+                    })
+                except Exception as handoff_exc:
+                    # Fallback: direct launch (may hit single-instance race).
+                    result = _spawn_bottles_vortex(
+                        prefix,
+                        vortex_args=["-d", uri],
+                        log_path=str(desktop.data_home() / "ovls" / "nxm-direct.log"),
+                        uri=uri,
+                    )
+                    result.update({
+                        "status": "launched",
+                        "uri": uri,
+                        "handler": "bottles_direct_running",
+                        "prefix": str(prefix),
+                        "handoff_error": str(handoff_exc),
+                    })
+            else:
+                result = _spawn_bottles_vortex(
+                    prefix,
+                    vortex_args=["-d", uri],
+                    log_path=str(desktop.data_home() / "ovls" / "nxm-direct.log"),
+                    uri=uri,
+                )
+                result.update({
+                    "status": "launched",
+                    "uri": uri,
+                    "handler": "bottles_direct",
                     "prefix": str(prefix),
                 })
             print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -647,6 +739,13 @@ def cmd_install(args):
             except Exception as exc:
                 lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
         result["lutris_discovery_snapshot"] = lutris_discovery_snapshot
+        bottles_discovery_snapshot = {"status": "skipped", "reason": "dry_run" if args.dry_run else "not_attempted"}
+        if not args.dry_run:
+            try:
+                bottles_discovery_snapshot = extension_installer.refresh_bottles_snapshot(args.prefix)
+            except Exception as exc:
+                bottles_discovery_snapshot = {"status": "error", "reason": str(exc)}
+        result["bottles_discovery_snapshot"] = bottles_discovery_snapshot
         print(json.dumps(result, indent=2, ensure_ascii=False))
         if backup_root is not None and result.get("status") == "ok":
             package._cleanup_old_backups(args.backup_root)
@@ -684,6 +783,12 @@ def cmd_verify(args):
         except Exception as exc:
             lutris_discovery_snapshot = {"status": "error", "reason": str(exc)}
         result["lutris_discovery_snapshot"] = lutris_discovery_snapshot
+        bottles_discovery_snapshot = {"status": "skipped", "reason": "not_attempted"}
+        try:
+            bottles_discovery_snapshot = extension_installer.refresh_bottles_snapshot(args.prefix)
+        except Exception as exc:
+            bottles_discovery_snapshot = {"status": "error", "reason": str(exc)}
+        result["bottles_discovery_snapshot"] = bottles_discovery_snapshot
         print(json.dumps(result, indent=2, ensure_ascii=False))
         registry_state = result.get("vortex_registry", {})
         print(
@@ -779,6 +884,69 @@ def cmd_refresh_lutris_discovery(args):
         return 0 if result.get("status") in ("stopped", "already_running") else 1
 
     result = extension_installer.refresh_lutris_snapshot(str(prefix))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("status") in ("written", "unchanged") else 1
+
+
+def cmd_refresh_bottles_discovery(args):
+    """Refresh the managed Bottles discovery snapshot, optionally watching."""
+    try:
+        prefix = Path(args.prefix).expanduser().resolve()
+    except OSError as exc:
+        print(f"Invalid prefix: {exc}", file=sys.stderr)
+        return 2
+
+    if args.watch:
+        result = bottles_watcher.watch(
+            prefix,
+            interval=args.interval,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("status") in ("stopped", "already_running") else 1
+
+    result = extension_installer.refresh_bottles_snapshot(str(prefix))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("status") in ("written", "unchanged") else 1
+
+
+def cmd_refresh_epic_discovery(args):
+    """Refresh standalone Epic managed manifests (Steam only), optionally watching."""
+    try:
+        prefix = Path(args.prefix).expanduser().resolve()
+    except OSError as exc:
+        print(f"Invalid prefix: {exc}", file=sys.stderr)
+        return 2
+
+    if args.watch:
+        result = epic_watcher.watch(
+            prefix,
+            interval=args.interval,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("status") in ("stopped", "already_running") else 1
+
+    result = extension_installer.refresh_epic_managed_games(str(prefix))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if result.get("status") in ("written", "unchanged") else 1
+
+
+def cmd_refresh_minigalaxy_discovery(args):
+    """Refresh standalone Minigalaxy managed entries (Steam only), optionally watching."""
+    try:
+        prefix = Path(args.prefix).expanduser().resolve()
+    except OSError as exc:
+        print(f"Invalid prefix: {exc}", file=sys.stderr)
+        return 2
+
+    if args.watch:
+        result = minigalaxy_watcher.watch(
+            prefix,
+            interval=args.interval,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("status") in ("stopped", "already_running") else 1
+
+    result = extension_installer.refresh_minigalaxy_managed_games(str(prefix))
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0 if result.get("status") in ("written", "unchanged") else 1
 
@@ -982,6 +1150,57 @@ def main():
         help="Seconds between refresh passes in --watch mode",
     )
 
+    p = sub.add_parser(
+        "refresh-bottles-discovery",
+        help="Refresh (or watch) the managed Bottles discovery snapshot",
+    )
+    p.add_argument("--prefix", required=True, help="Wine prefix used by the Vortex Extension")
+    p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Keep the snapshot in sync until Vortex exits (blocking)",
+    )
+    p.add_argument(
+        "--interval",
+        type=int,
+        default=bottles_watcher.WATCH_INTERVAL_SECONDS,
+        help="Seconds between refresh passes in --watch mode",
+    )
+
+    p = sub.add_parser(
+        "refresh-epic-discovery",
+        help="Refresh (or watch) standalone Epic managed manifests (Steam Vortex only)",
+    )
+    p.add_argument("--prefix", required=True, help="Wine prefix used by the Vortex Extension")
+    p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Keep managed manifests in sync until Vortex exits (blocking)",
+    )
+    p.add_argument(
+        "--interval",
+        type=int,
+        default=epic_watcher.WATCH_INTERVAL_SECONDS,
+        help="Seconds between refresh passes in --watch mode",
+    )
+
+    p = sub.add_parser(
+        "refresh-minigalaxy-discovery",
+        help="Refresh (or watch) standalone Minigalaxy managed entries (Steam Vortex only)",
+    )
+    p.add_argument("--prefix", required=True, help="Wine prefix used by the Vortex Extension")
+    p.add_argument(
+        "--watch",
+        action="store_true",
+        help="Keep managed entries in sync until Vortex exits (blocking)",
+    )
+    p.add_argument(
+        "--interval",
+        type=int,
+        default=minigalaxy_watcher.WATCH_INTERVAL_SECONDS,
+        help="Seconds between refresh passes in --watch mode",
+    )
+
     p = sub.add_parser("diagnostics")
     p.add_argument("--prefix", default=None)
 
@@ -1005,6 +1224,9 @@ def main():
         "check-fs": cmd_check_fs,
         "refresh-heroic-discovery": cmd_refresh_heroic_discovery,
         "refresh-lutris-discovery": cmd_refresh_lutris_discovery,
+        "refresh-bottles-discovery": cmd_refresh_bottles_discovery,
+        "refresh-epic-discovery": cmd_refresh_epic_discovery,
+        "refresh-minigalaxy-discovery": cmd_refresh_minigalaxy_discovery,
         "diagnostics": cmd_diagnostics,
     }
     return handlers[args.command](args)

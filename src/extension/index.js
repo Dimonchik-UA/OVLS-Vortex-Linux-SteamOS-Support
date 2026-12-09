@@ -17,6 +17,13 @@ try {
   lutrisDiscovery = null;
 }
 
+let bottlesDiscovery = null;
+try {
+  bottlesDiscovery = require('./bottlesDiscovery');
+} catch (e) {
+  bottlesDiscovery = null;
+}
+
 const POLL_INTERVAL_MS = 2000;
 
 // Vortex reports "Mods can't be deployed." as the test-runner notification of
@@ -258,8 +265,49 @@ function evaluateStagingFix(context, hostPath) {
 // vortex.log without adding an interface.
 let lastStagingReport = null;
 
+// A previously applied fix can lose its folder between sessions (Vortex
+// removes/rejects an empty staging folder it did not create in this
+// session), leaving the setting pointing at a missing path and every
+// activator failing ENOENT. Recreate folder+tag when the configured
+// staging path already is the expected volume target.
+function ensureStagingFolder(context, state, hostPath, fsImpl) {
+  const io = fsImpl || fs;
+  try {
+    const gameId = activeGameIdFor(state);
+    if (!gameId) return;
+    const stagingPath = stagingPathFor(context, state, gameId);
+    if (!stagingPath) return;
+    const host = readHostConfig(hostPath);
+    if (!host) return;
+    const gamePath = navigateState(state, ['settings', 'gameMode', 'discovered', gameId, 'path']);
+    if (typeof gamePath !== 'string' || gamePath === '') return;
+    let target;
+    if (host.volumes) {
+      const volume = volumeForPath(host.volumes, gamePath);
+      if (!volume) return;
+      target = path.win32.join(volume.modsRoot, gameId);
+      const normalizedStaging = normalizedWindowsPath(stagingPath);
+      if (!normalizedStaging || normalizedStaging !== normalizedWindowsPath(target)) return;
+      if (!pathUnderAnchor(normalizedStaging, volume.anchor)) return;
+    } else {
+      target = path.win32.join(host.modsRoot, gameId);
+      if (normalizedWindowsPath(stagingPath) !== normalizedWindowsPath(target)) return;
+    }
+    if (io.existsSync(target)) return;
+    prepareStagingTarget(context, { gameId: gameId, target: target }, io);
+    log(context, 'info', 'staging folder recreated: ' + target);
+  } catch (error) {
+    log(
+      context,
+      'error',
+      'staging folder recreate failed: ' + String(error && error.message ? error.message : error)
+    );
+  }
+}
+
 function reportStagingState(context, hostPath) {
   const state = context.api.getState();
+  ensureStagingFolder(context, state, hostPath);
   const inspected = inspectStaging(context, hostPath);
   const info = inspected.info;
   const gameId = activeGameIdFor(state);
@@ -422,6 +470,7 @@ let lastHeroicDiscoveryFingerprint = null;
 
 const HEROIC_DISCOVERY_POLL_MS = 60000;
 const LUTRIS_DISCOVERY_POLL_MS = 60000;
+const BOTTLES_DISCOVERY_POLL_MS = 60000;
 
 // Reuses the staging-fix notification machinery (sendNotification with a
 // stable id + dismissNotification when the condition no longer applies +
@@ -430,6 +479,7 @@ const LUTRIS_DISCOVERY_POLL_MS = 60000;
 const DISCOVERY_CONFLICT_NOTIFICATIONS = {
   heroic: { label: 'Heroic', idField: 'heroicId', notificationId: 'ovls-heroic-conflict', lastKey: null },
   lutris: { label: 'Lutris', idField: 'lutrisId', notificationId: 'ovls-lutris-conflict', lastKey: null },
+  bottles: { label: 'Bottles', idField: 'bottlesId', notificationId: 'ovls-bottles-conflict', lastKey: null },
 };
 
 function maybeNotifyDiscoveryConflicts(context, conflicts, kind) {
@@ -689,6 +739,103 @@ function applyLutrisDiscoveryOnce(context) {
   ensureLutrisDiscoveryPolling(context);
 }
 
+let bottlesDiscoveryApplied = false;
+let bottlesDiscoveryWatching = false;
+let bottlesDiscoveryRetryTimer = null;
+let bottlesDiscoveryPollTimer = null;
+let lastBottlesDiscoveryFingerprint = null;
+
+function stopBottlesDiscoveryRetryTimer() {
+  if (bottlesDiscoveryRetryTimer !== null) {
+    clearInterval(bottlesDiscoveryRetryTimer);
+    bottlesDiscoveryRetryTimer = null;
+  }
+}
+
+function tryApplyBottlesDiscovery(context, options) {
+  const opts = options || {};
+  if (!bottlesDiscovery || typeof bottlesDiscovery.applySnapshot !== 'function') return;
+
+  // Force is used by the retry loop/state watcher while discovery is still
+  // incomplete. Once finalized, replaying the same snapshot is a no-op.
+  if (bottlesDiscoveryApplied && opts.force) return;
+
+  const fpInfo = (typeof bottlesDiscovery.snapshotFingerprint === 'function')
+    ? bottlesDiscovery.snapshotFingerprint(opts.snapshotDir || __dirname, opts.fsApi)
+    : null;
+  const fingerprint = fpInfo && fpInfo.fingerprint ? fpInfo.fingerprint : null;
+  const fingerprintKey = fingerprint || (fpInfo && fpInfo.reason ? `__${fpInfo.reason}__` : null);
+  const changed = !!(opts.force || (fingerprintKey && fingerprintKey !== lastBottlesDiscoveryFingerprint));
+  if (!changed && bottlesDiscoveryApplied) {
+    return;
+  }
+
+  try {
+    const result = bottlesDiscovery.applySnapshot(context, opts);
+    maybeNotifyDiscoveryConflicts(context, result && result.conflicts, 'bottles');
+    if (shouldRetryDiscovery(result)) {
+      // Snapshot was read but game discovery is incomplete; allow future
+      // retries/polls to re-apply even if the fingerprint stays the same.
+      bottlesDiscoveryApplied = false;
+      if (!bottlesDiscoveryWatching) {
+        bottlesDiscoveryWatching = true;
+        if (context.api && typeof context.api.onStateChange === 'function') {
+          context.api.onStateChange(['session', 'gameMode', 'known'], function () {
+            tryApplyBottlesDiscovery(context, { force: true });
+          });
+        }
+        let retries = 0;
+        stopBottlesDiscoveryRetryTimer();
+        bottlesDiscoveryRetryTimer = setInterval(function () {
+          if (bottlesDiscoveryApplied) {
+            stopBottlesDiscoveryRetryTimer();
+            return;
+          }
+          if (retries >= 30) {
+            bottlesDiscoveryApplied = true;
+            if (fingerprintKey) lastBottlesDiscoveryFingerprint = fingerprintKey;
+            stopBottlesDiscoveryRetryTimer();
+            log(context, 'info', 'bottles discovery retry limit reached (30x2s); retries stop until the snapshot changes');
+            return;
+          }
+          retries += 1;
+          tryApplyBottlesDiscovery(context, { force: true });
+        }, 2000);
+      }
+      return;
+    }
+
+    if (finalizeDiscoveryResult(result)) {
+      bottlesDiscoveryApplied = true;
+      if (fingerprintKey) lastBottlesDiscoveryFingerprint = fingerprintKey;
+      stopBottlesDiscoveryRetryTimer();
+    }
+  } catch (error) {
+    log(context, 'warn', 'bottles discovery apply failed: ' + String(error));
+  }
+}
+
+function ensureBottlesDiscoveryPolling(context) {
+  if (!bottlesDiscovery || typeof bottlesDiscovery.applySnapshot !== 'function') return;
+  if (bottlesDiscoveryPollTimer !== null) return;
+  bottlesDiscoveryPollTimer = setInterval(function () {
+    try {
+      tryApplyBottlesDiscovery(context);
+    } catch (error) {
+      log(context, 'warn', 'bottles discovery poll failed: ' + String(error));
+    }
+  }, BOTTLES_DISCOVERY_POLL_MS);
+  // Do not keep the Node/Vortex process alive only because of the poll.
+  if (bottlesDiscoveryPollTimer && typeof bottlesDiscoveryPollTimer.unref === 'function') {
+    bottlesDiscoveryPollTimer.unref();
+  }
+}
+
+function applyBottlesDiscoveryOnce(context) {
+  tryApplyBottlesDiscovery(context);
+  ensureBottlesDiscoveryPolling(context);
+}
+
 function pendingNxmPath(context) {
   try {
     if (context && context.api && typeof context.api.getPath === 'function') {
@@ -706,15 +853,30 @@ function pendingNxmPath(context) {
 function checkPendingNxm(context) {
   const file = pendingNxmPath(context);
   if (!file) return;
-  let raw;
+
+  let pendingStat;
+  try { pendingStat = fs.lstatSync(file); } catch (error) { return; }
+  if (!pendingStat.isFile()) return;
+
+  // Atomically claim the current file. A concurrent writer can create a new
+  // pending request at `file` while this request is being read + emitted.
+  let claimDir = null;
+  let claimedFile;
   try {
-    if (!fs.existsSync(file)) return;
-    raw = fs.readFileSync(file, 'utf8');
+    claimDir = fs.mkdtempSync(path.join(path.dirname(file), '.ovls-pending-nxm-'));
+    claimedFile = path.join(claimDir, PENDING_NXM_FILE);
+    fs.renameSync(file, claimedFile);
   } catch (error) {
+    if (claimDir !== null) {
+      try { fs.rmdirSync(claimDir); } catch (e) { /* ignore */ }
+    }
     return;
   }
-  // Consume first: delete before emitting to avoid duplicate processing loops.
-  try { fs.unlinkSync(file); } catch (error) { /* ignore */ }
+
+  let raw;
+  try { raw = fs.readFileSync(claimedFile, 'utf8'); } catch (error) { return; }
+  try { fs.unlinkSync(claimedFile); } catch (error) { /* ignore */ }
+  try { fs.rmdirSync(claimDir); } catch (error) { /* ignore */ }
 
   let parsed;
   try {
@@ -774,13 +936,23 @@ function init(context) {
     setTimeout(runLutris, 5000);
   }
 
+  // Bottles discovery snapshot: same flow, independent state.
+  const runBottles = function () { applyBottlesDiscoveryOnce(context); };
+  if (typeof context.once === 'function') {
+    context.once(runBottles);
+  } else {
+    setTimeout(runBottles, 5000);
+  }
+
   return true;
 }
 
-// Staging fix internals: exposed for the node test harness only.
+// Internals: exposed for the node test harness only.
+init.checkPendingNxm = checkPendingNxm;
 init.evaluateStagingFix = evaluateStagingFix;
 init.maybeOfferStagingFix = maybeOfferStagingFix;
 init.applyStagingFix = applyStagingFix;
+init.ensureStagingFolder = ensureStagingFolder;
 init.readHostConfig = readHostConfig;
 init.volumeForPath = volumeForPath;
 init.pathUnderAnchor = pathUnderAnchor;
@@ -835,6 +1007,28 @@ init.resetLutrisDiscoveryState = function () {
   DISCOVERY_CONFLICT_NOTIFICATIONS.lutris.lastKey = null;
   if (lutrisDiscovery && typeof lutrisDiscovery.resetLogState === 'function') {
     lutrisDiscovery.resetLogState();
+  }
+};
+// Bottles discovery internals: exposed for the node test harness only.
+init.bottlesDiscovery = bottlesDiscovery;
+init.applyBottlesDiscoveryOnce = applyBottlesDiscoveryOnce;
+init.tryApplyBottlesDiscovery = tryApplyBottlesDiscovery;
+init.ensureBottlesDiscoveryPolling = ensureBottlesDiscoveryPolling;
+init.resetBottlesDiscoveryState = function () {
+  bottlesDiscoveryApplied = false;
+  bottlesDiscoveryWatching = false;
+  lastBottlesDiscoveryFingerprint = null;
+  if (bottlesDiscoveryRetryTimer !== null) {
+    clearInterval(bottlesDiscoveryRetryTimer);
+    bottlesDiscoveryRetryTimer = null;
+  }
+  if (bottlesDiscoveryPollTimer !== null) {
+    clearInterval(bottlesDiscoveryPollTimer);
+    bottlesDiscoveryPollTimer = null;
+  }
+  DISCOVERY_CONFLICT_NOTIFICATIONS.bottles.lastKey = null;
+  if (bottlesDiscovery && typeof bottlesDiscovery.resetLogState === 'function') {
+    bottlesDiscovery.resetLogState();
   }
 };
 module.exports = init;

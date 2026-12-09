@@ -5,7 +5,7 @@ Vortex bundles the ``test-setup`` extension with the startup health-check
 ``HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\57979c68-f490-55b8-8fed-8b017a5af2fe``
 and requires ``UninstallString`` to be a ``REG_SZ`` whose first token points at
 the directory of the running Vortex application. Any failure is reported as
-``No Vortex uninstall key`` (RU: ``Нет ключа удаления Vortex``) on every start.
+``No Vortex uninstall key`` on every start.
 
 The official NSIS installer normally writes that key. If its install section
 never completes (for example it is interrupted while the bundled Visual C++
@@ -28,6 +28,7 @@ import shutil
 import tempfile
 import time
 
+import filesystem
 import tempfiles
 from pathlib import Path
 
@@ -46,6 +47,14 @@ class RegistryError(OSError):
     """The Vortex uninstall registration could not be read or repaired."""
 
 
+def _wine_root(prefix):
+    return filesystem.wine_root(prefix)
+
+
+def _system_reg(prefix):
+    return _wine_root(prefix) / "system.reg"
+
+
 # ---------------------------------------------------------------------------
 # Windows path helpers
 # ---------------------------------------------------------------------------
@@ -53,7 +62,7 @@ class RegistryError(OSError):
 def _windows_path(prefix, host_path):
     """Translate a host path inside the prefix into a Windows path."""
     prefix = Path(prefix)
-    pfx = prefix / "pfx"
+    pfx = _wine_root(prefix)
     drive_c = pfx / "drive_c"
     host = Path(host_path).resolve()
 
@@ -92,7 +101,7 @@ def find_vortex_install(prefix_path):
     shallow scan of ``drive_c`` keeps the lookup cheap on large prefixes.
     """
     prefix = Path(prefix_path).expanduser().resolve()
-    drive_c = prefix / "pfx" / "drive_c"
+    drive_c = _wine_root(prefix) / "drive_c"
     candidates = [
         drive_c / "Program Files" / "Vortex",
         drive_c / "Program Files (x86)" / "Vortex",
@@ -291,7 +300,7 @@ def _value_matches(value, expected):
 def read_state(prefix_path):
     """Report the current registration without modifying anything."""
     prefix = Path(prefix_path).expanduser().resolve()
-    system_reg = prefix / "pfx" / "system.reg"
+    system_reg = _system_reg(prefix)
     vortex = find_vortex_install(prefix)
     state = {
         "prefix": str(prefix),
@@ -434,7 +443,7 @@ def ensure_uninstall_key(prefix_path, dry_run=False, backup_dir=None):
         return result
     if state["status"] == "no_registry":
         result["action"] = "skipped_no_registry"
-        result["message"] = "pfx/system.reg not found; prefix has no Wine registry"
+        result["message"] = "system.reg not found; prefix has no Wine registry"
         return result
 
     expected = state["expected"]
@@ -489,7 +498,7 @@ def find_sections_with_value(prefix_path, section_prefix, value_name, value):
     the decoded string value is compared exactly.
     """
     prefix = Path(prefix_path).expanduser().resolve()
-    system_reg = prefix / "pfx" / "system.reg"
+    system_reg = _system_reg(prefix)
     if not system_reg.is_file():
         return []
     lines = _read_registry(system_reg).splitlines(keepends=True)
@@ -522,7 +531,7 @@ def read_section_values(prefix_path, section_key):
     missing.
     """
     prefix = Path(prefix_path).expanduser().resolve()
-    system_reg = prefix / "pfx" / "system.reg"
+    system_reg = _system_reg(prefix)
     if not system_reg.is_file():
         return None
     lines = _read_registry(system_reg).splitlines(keepends=True)
@@ -554,7 +563,7 @@ def remove_section(prefix_path, section_key, backup_dir=None, dry_run=False, req
     ``written`` and ``backup``.
     """
     prefix = Path(prefix_path).expanduser().resolve()
-    system_reg = prefix / "pfx" / "system.reg"
+    system_reg = _system_reg(prefix)
     result = {
         "status": "ok",
         "action": "ok",
@@ -617,7 +626,7 @@ def remove_value(prefix_path, section_key, name, expected_value, backup_dir=None
     on failure.
     """
     prefix = Path(prefix_path).expanduser().resolve()
-    system_reg = prefix / "pfx" / "system.reg"
+    system_reg = _system_reg(prefix)
     result = {
         "status": "ok",
         "action": "ok",
@@ -696,7 +705,7 @@ def ensure_reg_values(prefix_path, section_key, values, backup_dir=None, dry_run
     the last write, or ``None`` when nothing was written).
     """
     prefix = Path(prefix_path).expanduser().resolve()
-    system_reg = prefix / "pfx" / "system.reg"
+    system_reg = _system_reg(prefix)
     result = {
         "status": "ok",
         "action": "ok",

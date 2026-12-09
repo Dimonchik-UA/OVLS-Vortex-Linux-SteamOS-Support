@@ -173,6 +173,70 @@ class ShortcutsTest(unittest.TestCase):
         self.assertTrue(foreign.is_file())
         self.assertIn(str(foreign), [item["path"] for item in result["skipped"]])
 
+    def test_remove_removes_empty_applications_desktop_and_icon_dirs(self):
+        shortcuts.install()
+        self.assertTrue(self.apps.is_dir())
+        self.assertTrue(self.desktop.is_dir())
+
+        result = shortcuts.remove()
+
+        self.assertEqual(result["status"], "ok")
+        for path in self._paths():
+            self.assertFalse(path.exists(), str(path))
+        self.assertFalse(self.apps.exists())
+        self.assertFalse(self.desktop.exists())
+        self.assertFalse((self.data / "icons").exists())
+        self.assertIn(str(self.apps), result["removed_dirs"])
+        self.assertIn(str(self.desktop), result["removed_dirs"])
+
+    def test_remove_keeps_nonempty_applications_and_desktop_dirs(self):
+        shortcuts.install()
+        foreign_apps = self.apps / "other.desktop"
+        foreign_apps.write_text("mine\n", encoding="utf-8")
+        foreign_desktop = self.desktop / "keep.txt"
+        foreign_desktop.write_text("keep\n", encoding="utf-8")
+
+        result = shortcuts.remove()
+
+        self.assertEqual(result["status"], "ok")
+        for path in self._paths():
+            self.assertFalse(path.exists(), str(path))
+        self.assertTrue(self.apps.is_dir())
+        self.assertTrue(self.desktop.is_dir())
+        self.assertEqual(foreign_apps.read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(foreign_desktop.read_text(encoding="utf-8"), "keep\n")
+        self.assertNotIn(str(self.apps), result["removed_dirs"])
+        self.assertNotIn(str(self.desktop), result["removed_dirs"])
+
+    def test_remove_keeps_apps_dir_with_foreign_file_at_our_path(self):
+        self.apps.mkdir(parents=True)
+        foreign = self.apps / "ovls-manager.desktop"
+        foreign.write_text("mine\n", encoding="utf-8")
+        shortcuts.install()
+
+        result = shortcuts.remove()
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(foreign.read_text(encoding="utf-8"), "mine\n")
+        self.assertTrue(self.apps.is_dir())
+        self.assertFalse(self.desktop.exists())
+
+    def test_remove_does_not_rmdir_symlinked_desktop_dir(self):
+        real_desktop = self.root / "real-desktop"
+        real_desktop.mkdir()
+        link = self.root / "Desktop-link"
+        link.symlink_to(real_desktop, target_is_directory=True)
+        shortcuts.install(desktop_path=str(link))
+        self.assertTrue((real_desktop / "ovls-vortex.desktop").is_file())
+
+        result = shortcuts.remove(desktop_path=str(link))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse((real_desktop / "ovls-vortex.desktop").exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(real_desktop.is_dir())
+        self.assertNotIn(str(link), result["removed_dirs"])
+
     def test_dry_run_writes_nothing(self):
         result = shortcuts.install(dry_run=True)
 

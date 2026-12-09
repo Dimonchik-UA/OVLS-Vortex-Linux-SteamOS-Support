@@ -269,6 +269,7 @@ class TestHeroicLaunchAutonomy(unittest.TestCase):
              mock.patch("ovls._spawn_heroic_vortex", return_value={"pid": 123, "command": "/runner/proton"}) as spawn_h, \
              mock.patch.object(launcher.proton, "spawn_vortex") as spawn_steam, \
              mock.patch.object(launcher.proton, "default_proton") as def_proton, \
+             mock.patch.object(launcher, "_start_watcher"), \
              mock.patch("builtins.print"):
             rc = launcher.run([])
         self.assertEqual(rc, 0)
@@ -288,36 +289,30 @@ class TestRemovePendingNxmFiles(unittest.TestCase):
         p.write_text(json.dumps({"url": url, "ts": 1, "pid": 1}), encoding="utf-8")
         return p
 
-    def test_custom_heroic_wineprefix_outside_standard_roots(self):
+    def test_custom_heroic_wineprefix_outside_standard_roots_when_selected(self):
         import package
         with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / "home"
-            home.mkdir()
             custom = Path(td) / "custom" / "HeroicPrefix"
             ud = self._make_user_data(custom)
             pending = self._write_pending(ud)
 
-            with mock.patch.object(package.Path, "home", return_value=home), \
-                 mock.patch("heroic.find_vortex_prefixes", return_value=[custom]):
-                removed = package._remove_pending_nxm_files()
+            with mock.patch("heroic.find_vortex_prefixes", side_effect=RuntimeError("not scanned")) as find_prefixes:
+                removed = package._remove_pending_nxm_files(custom)
 
             self.assertEqual(removed, [str(pending)])
             self.assertFalse(pending.exists())
+            find_prefixes.assert_not_called()
 
     def test_multiple_user_dirs_inside_prefix(self):
         import package
         with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / "home"
-            home.mkdir()
             custom = Path(td) / "customprefix"
             ud1 = self._make_user_data(custom, user="steamuser")
             ud2 = self._make_user_data(custom, user="deck")
             p1 = self._write_pending(ud1, url="nxm://game/mods/1/files/1")
             p2 = self._write_pending(ud2, url="nxm://game/mods/1/files/2")
 
-            with mock.patch.object(package.Path, "home", return_value=home), \
-                 mock.patch("heroic.find_vortex_prefixes", return_value=[custom]):
-                removed = package._remove_pending_nxm_files()
+            removed = package._remove_pending_nxm_files(custom)
 
             self.assertEqual(sorted(removed), sorted([str(p1), str(p2)]))
             self.assertFalse(p1.exists())
@@ -326,8 +321,6 @@ class TestRemovePendingNxmFiles(unittest.TestCase):
     def test_symlink_guard(self):
         import package
         with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / "home"
-            home.mkdir()
             custom = Path(td) / "customprefix"
             ud = self._make_user_data(custom)
             target = ud / "real.json"
@@ -338,9 +331,7 @@ class TestRemovePendingNxmFiles(unittest.TestCase):
             except (OSError, NotImplementedError) as exc:
                 self.skipTest(f"symlink not supported: {exc}")
 
-            with mock.patch.object(package.Path, "home", return_value=home), \
-                 mock.patch("heroic.find_vortex_prefixes", return_value=[custom]):
-                removed = package._remove_pending_nxm_files()
+            removed = package._remove_pending_nxm_files(custom)
 
             self.assertEqual(removed, [])
             self.assertTrue(link.is_symlink())
@@ -349,77 +340,169 @@ class TestRemovePendingNxmFiles(unittest.TestCase):
     def test_does_not_delete_dirs_or_foreign_files(self):
         import package
         with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / "home"
-            home.mkdir()
             custom = Path(td) / "customprefix"
             ud = self._make_user_data(custom)
-            foreign = ud / "settings.json"
-            foreign.write_text("{}", encoding="utf-8")
-            as_dir = ud / "ovls-pending-nxm.json"
+            foreign = [ud / "settings.json"]
+            foreign.extend(ud / name for name in (
+                "ovls-pending-nxm.json.bak",
+                "ovls-pending-nxm.json.tmp",
+                "ovls-pending-nxm-copy.json",
+                "ovls-pending-nxm.jsonx",
+                "not-ovls-pending-nxm.json",
+            ))
+            for path in foreign:
+                path.write_text("{}", encoding="utf-8")
+            as_dir_root = Path(td) / "dir-prefix"
+            as_dir_ud = self._make_user_data(as_dir_root)
+            as_dir = as_dir_ud / "ovls-pending-nxm.json"
             as_dir.mkdir()
             inside = as_dir / "keep.txt"
             inside.write_text("keep", encoding="utf-8")
 
-            with mock.patch.object(package.Path, "home", return_value=home), \
-                 mock.patch("heroic.find_vortex_prefixes", return_value=[custom]):
-                removed = package._remove_pending_nxm_files()
+            removed = package._remove_pending_nxm_files(custom)
 
             self.assertEqual(removed, [])
-            self.assertTrue(foreign.exists())
+            for path in foreign:
+                self.assertTrue(path.exists())
             self.assertTrue(as_dir.is_dir())
             self.assertTrue(inside.exists())
 
-    def test_missing_or_broken_heroic_config_fallback_still_scans_roots(self):
-        import package
-        with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / "home"
-            root = home / ".local" / "share" / "Steam" / "steamapps" / "compatdata" / "12345"
-            ud = self._make_user_data(root)
-            pending = self._write_pending(ud)
+            removed = package._remove_pending_nxm_files(as_dir_root)
+            self.assertEqual(removed, [])
+            self.assertTrue(as_dir.is_dir())
+            self.assertTrue(inside.exists())
 
-            with mock.patch.object(package.Path, "home", return_value=home), \
-                 mock.patch("heroic.find_vortex_prefixes", side_effect=RuntimeError("broken config")):
-                removed = package._remove_pending_nxm_files()
-
-            self.assertEqual(removed, [str(pending)])
-            self.assertFalse(pending.exists())
-
-    def test_fallback_fixed_root_paths(self):
-        import package
-        with tempfile.TemporaryDirectory() as td:
-            home = Path(td) / "home"
-            root1 = home / ".local" / "share" / "Steam" / "steamapps" / "compatdata" / "111"
-            root2 = home / ".steam" / "steam" / "steamapps" / "compatdata" / "222"
-            root3 = home / "Games" / "Heroic" / "Prefixes" / "MyGame"
-            p1 = self._write_pending(self._make_user_data(root1))
-            p2 = self._write_pending(self._make_user_data(root2))
-            p3 = self._write_pending(self._make_user_data(root3))
-
-            with mock.patch.object(package.Path, "home", return_value=home), \
-                 mock.patch("heroic.find_vortex_prefixes", return_value=[]):
-                removed = package._remove_pending_nxm_files()
-
-            self.assertEqual(sorted(removed), sorted([str(p1), str(p2), str(p3)]))
-            self.assertFalse(p1.exists())
-            self.assertFalse(p2.exists())
-            self.assertFalse(p3.exists())
-
-    def test_repeated_cleanup_is_idempotent(self):
+    def test_missing_or_broken_heroic_config_does_not_expand_scope(self):
         import package
         with tempfile.TemporaryDirectory() as td:
             home = Path(td) / "home"
             home.mkdir()
+            current = Path(td) / "current"
+            pending = self._write_pending(self._make_user_data(current))
+            root = home / ".local" / "share" / "Steam" / "steamapps" / "compatdata" / "12345"
+            other_pending = self._write_pending(self._make_user_data(root))
+
+            with mock.patch.object(package.Path, "home", return_value=home), \
+                 mock.patch("heroic.find_vortex_prefixes", side_effect=RuntimeError("broken config")) as find_prefixes:
+                removed = package._remove_pending_nxm_files(current)
+
+            self.assertEqual(removed, [str(pending)])
+            self.assertFalse(pending.exists())
+            self.assertTrue(other_pending.exists())
+            find_prefixes.assert_not_called()
+
+    def test_other_locations_and_clients_are_preserved(self):
+        import package
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            home.mkdir()
+            current = Path(td) / "current"
+            current_pending = self._write_pending(self._make_user_data(current))
+
+            other_locations = [
+                home / ".local" / "share" / "Steam" / "steamapps" / "compatdata" / "111",
+                home / ".steam" / "steam" / "steamapps" / "compatdata" / "222",
+                home / "Games" / "Heroic" / "Prefixes" / "MyGame",
+                Path(td) / "HeroicCustom",
+                Path(td) / "LutrisCustom",
+                Path(td) / "BottlesCustom",
+                Path(td) / "OtherPrefix",
+            ]
+            other_pending = [self._write_pending(self._make_user_data(root)) for root in other_locations]
+
+            with mock.patch.object(package.Path, "home", return_value=home), \
+                 mock.patch("heroic.find_vortex_prefixes", return_value=[other_locations[3]]) as heroic_find, \
+                 mock.patch("lutris.find_vortex_prefixes", return_value=[other_locations[4]]) as lutris_find, \
+                 mock.patch("bottles.find_vortex_prefixes", return_value=[other_locations[5]]) as bottles_find:
+                removed = package._remove_pending_nxm_files(current)
+
+            self.assertEqual(removed, [str(current_pending)])
+            self.assertFalse(current_pending.exists())
+            for pending in other_pending:
+                self.assertTrue(pending.exists())
+            heroic_find.assert_not_called()
+            lutris_find.assert_not_called()
+            bottles_find.assert_not_called()
+
+    def test_repeated_cleanup_is_idempotent(self):
+        import package
+        with tempfile.TemporaryDirectory() as td:
             custom = Path(td) / "customprefix"
             ud = self._make_user_data(custom)
             pending = self._write_pending(ud)
 
-            with mock.patch.object(package.Path, "home", return_value=home), \
-                 mock.patch("heroic.find_vortex_prefixes", return_value=[custom]):
-                first = package._remove_pending_nxm_files()
-                second = package._remove_pending_nxm_files()
+            first = package._remove_pending_nxm_files(custom)
+            second = package._remove_pending_nxm_files(custom)
 
             self.assertEqual(first, [str(pending)])
             self.assertEqual(second, [])
+
+    def test_concurrent_replacement_during_remove_is_preserved(self):
+        import package
+        with tempfile.TemporaryDirectory() as td:
+            custom = Path(td) / "customprefix"
+            ud = self._make_user_data(custom)
+            pending = self._write_pending(ud, url="nxm://game/mods/1/files/1")
+            replacement = ud / ".concurrent-replacement.tmp"
+            concurrent_url = "nxm://game/mods/1/files/2"
+            original_unlink = Path.unlink
+            injected = False
+
+            def concurrent_unlink(self):
+                nonlocal injected
+                if (
+                    not injected
+                    and self.name == "ovls-pending-nxm.json"
+                    and self.parent.name.startswith(".ovls-pending-nxm-remove-")
+                ):
+                    injected = True
+                    replacement.write_text(
+                        json.dumps({"url": concurrent_url, "ts": 2, "pid": 2}),
+                        encoding="utf-8",
+                    )
+                    os.replace(replacement, pending)
+                return original_unlink(self)
+
+            with mock.patch.object(Path, "unlink", concurrent_unlink):
+                removed = package._remove_pending_nxm_files(custom)
+
+            self.assertTrue(injected)
+            self.assertEqual(removed, [str(pending)])
+            self.assertTrue(pending.exists())
+            self.assertEqual(json.loads(pending.read_text(encoding="utf-8"))["url"], concurrent_url)
+
+            second = package._remove_pending_nxm_files(custom)
+            self.assertEqual(second, [str(pending)])
+            self.assertFalse(pending.exists())
+
+    def test_no_prefix_does_not_scan_any_locations(self):
+        import package
+        with tempfile.TemporaryDirectory() as td:
+            custom = Path(td) / "customprefix"
+            pending = self._write_pending(self._make_user_data(custom))
+
+            with mock.patch("heroic.find_vortex_prefixes", return_value=[custom]) as find_prefixes:
+                removed = package._remove_pending_nxm_files()
+
+            self.assertEqual(removed, [])
+            self.assertTrue(pending.exists())
+            find_prefixes.assert_not_called()
+
+    def test_remove_user_logs_removes_current_pending(self):
+        import package
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            custom = root / "customprefix"
+            pending = self._write_pending(self._make_user_data(custom))
+            other_pending = self._write_pending(self._make_user_data(root / "otherprefix"))
+
+            with mock.patch.object(package, "_remove_log_files", return_value=[]), \
+                 mock.patch.object(package.desktop, "data_home", return_value=root / "data"), \
+                 mock.patch.object(package.desktop, "state_home", return_value=root / "state"):
+                package.remove_user_logs(custom)
+
+            self.assertFalse(pending.exists())
+            self.assertTrue(other_pending.exists())
 
     def test_uninstall_calls_remove_user_logs(self):
         import package

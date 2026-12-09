@@ -31,8 +31,10 @@ import installer  # noqa: E402
 
 SOURCE = PROJECT / "src" / "extension"
 HARNESS = HERE / "staging_fix_harness.js"
+PENDING_NXM_HARNESS = HERE / "pending_nxm_harness.js"
 HEROIC_HARNESS = HERE / "heroic_discovery_harness.js"
 LUTRIS_HARNESS = HERE / "lutris_discovery_harness.js"
+BOTTLES_HARNESS = HERE / "bottles_discovery_harness.js"
 
 
 def _find_node():
@@ -377,6 +379,135 @@ class HostVolumesTest(ExtensionHostFileTest):
                 },
             ],
         )
+
+    def test_bottles_volumes_stage_inside_each_library(self):
+        with mock.patch.object(
+            extension_installer, "_is_bottles_prefix", return_value=True
+        ):
+            data = json.loads(self._payload())
+        self.assertEqual(data["modsRoot"], "Z:\\home\\deck\\Vortex Mods")
+        self.assertEqual(
+            data["volumes"],
+            [
+                {
+                    "anchor": "Z:\\home\\deck\\.local\\share\\Steam",
+                    "modsRoot": "Z:\\home\\deck\\.local\\share\\Steam\\VortexMods",
+                },
+                {
+                    "anchor": "Z:\\run\\media\\deck\\SD\\SteamLibrary",
+                    "modsRoot": "Z:\\run\\media\\deck\\SD\\SteamLibrary\\VortexMods",
+                },
+            ],
+        )
+
+    def test_bottles_volumes_roundtrip_without_issues(self):
+        with mock.patch.object(
+            extension_installer, "_is_bottles_prefix", return_value=True
+        ):
+            installed = self._payload()
+            self.assertEqual(self._payload(existing_host=installed), installed)
+            self.assertEqual(
+                extension_installer._host_map_issues(installed, str(self.prefix)), 0
+            )
+
+    def test_bottles_volumes_skip_unavailable_library(self):
+        shutil.rmtree(self.sd_library)
+        with mock.patch.object(
+            extension_installer, "_is_bottles_prefix", return_value=True
+        ):
+            data = json.loads(self._payload())
+        self.assertEqual(
+            data["volumes"],
+            [
+                {
+                    "anchor": "Z:\\home\\deck\\.local\\share\\Steam",
+                    "modsRoot": "Z:\\home\\deck\\.local\\share\\Steam\\VortexMods",
+                }
+            ],
+        )
+
+    def test_lutris_volumes_stage_inside_each_library(self):
+        with mock.patch.object(
+            extension_installer, "_is_bottles_prefix", return_value=False
+        ), mock.patch.object(
+            extension_installer, "_is_lutris_prefix", return_value=True
+        ):
+            data = json.loads(self._payload())
+        self.assertEqual(
+            data["volumes"],
+            [
+                {
+                    "anchor": "Z:\\home\\deck\\.local\\share\\Steam",
+                    "modsRoot": "Z:\\home\\deck\\.local\\share\\Steam\\VortexMods",
+                },
+                {
+                    "anchor": "Z:\\run\\media\\deck\\SD\\SteamLibrary",
+                    "modsRoot": "Z:\\run\\media\\deck\\SD\\SteamLibrary\\VortexMods",
+                },
+            ],
+        )
+
+    def test_lutris_volumes_roundtrip_without_issues(self):
+        with mock.patch.object(
+            extension_installer, "_is_bottles_prefix", return_value=False
+        ), mock.patch.object(
+            extension_installer, "_is_lutris_prefix", return_value=True
+        ):
+            installed = self._payload()
+            self.assertEqual(self._payload(existing_host=installed), installed)
+            self.assertEqual(
+                extension_installer._host_map_issues(installed, str(self.prefix)), 0
+            )
+
+    def test_steam_prefix_keeps_home_volumes_despite_lutris_match(self):
+        # Steam-shortcut precedence (package._prefix_kind): a compatdata/<appid>
+        # prefix stays Steam volumes even if Lutris metadata also matches it.
+        steam_prefix = self.root / "compatdata" / "2377994620"
+        (steam_prefix / "pfx" / "dosdevices").mkdir(parents=True)
+        (steam_prefix / "pfx" / "dosdevices" / "z:").symlink_to(
+            self.zroot, target_is_directory=True
+        )
+        with mock.patch.object(
+            extension_installer, "_is_bottles_prefix", return_value=False
+        ), mock.patch.object(
+            extension_installer, "_is_lutris_prefix", return_value=True
+        ):
+            data = json.loads(
+                extension_installer._host_payload(steam_prefix, home=self.home)
+            )
+        self.assertEqual(
+            data["volumes"][0],
+            {"anchor": "Z:\\home\\deck", "modsRoot": "Z:\\home\\deck\\Vortex Mods"},
+        )
+
+    def test_heroic_volumes_stage_inside_each_library(self):
+        with mock.patch.object(
+            extension_installer, "_is_heroic_prefix", return_value=True
+        ):
+            data = json.loads(self._payload())
+        self.assertEqual(
+            data["volumes"],
+            [
+                {
+                    "anchor": "Z:\\home\\deck\\.local\\share\\Steam",
+                    "modsRoot": "Z:\\home\\deck\\.local\\share\\Steam\\VortexMods",
+                },
+                {
+                    "anchor": "Z:\\run\\media\\deck\\SD\\SteamLibrary",
+                    "modsRoot": "Z:\\run\\media\\deck\\SD\\SteamLibrary\\VortexMods",
+                },
+            ],
+        )
+
+    def test_heroic_volumes_roundtrip_without_issues(self):
+        with mock.patch.object(
+            extension_installer, "_is_heroic_prefix", return_value=True
+        ):
+            installed = self._payload()
+            self.assertEqual(self._payload(existing_host=installed), installed)
+            self.assertEqual(
+                extension_installer._host_map_issues(installed, str(self.prefix)), 0
+            )
 
     def test_nested_library_uses_mount_point_not_parent(self):
         nested = self.sd_mount / "Games" / "SteamLibrary"
@@ -780,6 +911,18 @@ class StagingFixHarnessTest(unittest.TestCase):
         self.assertIn("STAGING_FIX_HARNESS_OK", result.stdout)
 
 
+class PendingNxmHarnessTest(unittest.TestCase):
+    def test_pending_nxm_harness(self):
+        node = _find_node()
+        if node is None:
+            self.skipTest("node is not available")
+        result = subprocess.run(
+            [node, str(PENDING_NXM_HARNESS)], capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+        self.assertIn("PENDING_NXM_HARNESS_OK", result.stdout)
+
+
 class HeroicDiscoveryHarnessTest(unittest.TestCase):
     def test_extension_heroic_discovery_harness(self):
         node = _find_node()
@@ -802,6 +945,18 @@ class LutrisDiscoveryHarnessTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
         self.assertIn("LUTRIS_DISCOVERY_HARNESS_OK", result.stdout)
+
+
+class BottlesDiscoveryHarnessTest(unittest.TestCase):
+    def test_extension_bottles_discovery_harness(self):
+        node = _find_node()
+        if node is None:
+            self.skipTest("node is not available")
+        result = subprocess.run(
+            [node, str(BOTTLES_HARNESS)], capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + "\n" + result.stdout)
+        self.assertIn("BOTTLES_DISCOVERY_HARNESS_OK", result.stdout)
 
 
 

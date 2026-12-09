@@ -45,4 +45,96 @@ def collect_all(steam_root=None, prefix_path=None):
     except Exception as exc:
         result["lutris"] = {"found": False, "errors": [str(exc)]}
 
+    try:
+        import bottles
+        result["bottles"] = bottles.bottles_status()
+    except Exception as exc:
+        result["bottles"] = {"found": False, "errors": [str(exc)]}
+
+    try:
+        import epic
+
+        # Standalone Epic belongs to the Steam Vortex environment only.
+        # Without a selected prefix keep the system-wide Steam default;
+        # with one, skip Epic discovery for heroic/lutris/bottles kinds.
+        epic_allowed = True
+        if prefix_path:
+            try:
+                import package
+
+                epic_allowed = package._prefix_kind(prefix_path) == "steam"
+            except Exception:
+                # Explicit prefix but unclassifiable: fail closed rather
+                # than running Steam-only Epic discovery by default.
+                epic_allowed = False
+        if epic_allowed:
+            result["epic"] = epic.epic_status()
+        else:
+            result["epic"] = {
+                "found": False,
+                "skipped": True,
+                "reason": "steam_environment_only",
+                "installations": [],
+                "game_count": 0,
+                "dlc_count": 0,
+                "incomplete_count": 0,
+                "errors": [],
+            }
+    except Exception as exc:
+        result["epic"] = {"found": False, "errors": [str(exc)]}
+
+    try:
+        import minigalaxy
+
+        # Standalone Minigalaxy belongs to the Steam Vortex environment
+        # only, same gate as standalone Epic above.
+        minigalaxy_allowed = True
+        if prefix_path:
+            try:
+                import package
+
+                minigalaxy_allowed = package._prefix_kind(prefix_path) == "steam"
+            except Exception:
+                minigalaxy_allowed = False
+        if minigalaxy_allowed:
+            result["minigalaxy"] = minigalaxy.minigalaxy_status()
+        else:
+            result["minigalaxy"] = {
+                "found": False,
+                "skipped": True,
+                "reason": "steam_environment_only",
+                "installations": [],
+                "game_count": 0,
+                "dlc_count": 0,
+                "incomplete_count": 0,
+                "errors": [],
+            }
+    except Exception as exc:
+        result["minigalaxy"] = {"found": False, "errors": [str(exc)]}
+
+    try:
+        installs = []
+        seen_roots = set()
+        explicit = str(steam_root) if steam_root else None
+        for install in steam.find_all_steam_roots():
+            root = install["root"]
+            seen_roots.add(root)
+            try:
+                game_count = len(steam.discover_games(root))
+            except Exception:
+                game_count = 0
+            installs.append(
+                {"type": install["type"], "root": root, "game_count": game_count}
+            )
+        if explicit and explicit not in seen_roots:
+            try:
+                game_count = len(steam.discover_games(explicit))
+            except Exception:
+                game_count = 0
+            kind = "flatpak" if "/.var/app/" in explicit else "native"
+            installs.insert(0, {"type": kind, "root": explicit, "game_count": game_count})
+        result["steam_installs"] = installs
+    except Exception as exc:
+        result["steam_installs"] = [{"type": None, "root": steam_root, "game_count": 0, "errors": [str(exc)]}]
+
     return result
