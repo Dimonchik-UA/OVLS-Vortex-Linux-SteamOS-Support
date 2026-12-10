@@ -111,6 +111,201 @@ class ExtensionHostFileTest(HostConfigTest):
         self.assertIn("host.json", removed["removed_files"])
         self.assertFalse(self.target.exists())
 
+    def test_install_migrates_legacy_extension_dir(self):
+        extension_installer.install_extension(SOURCE, str(self.prefix), home=self.home)
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        shutil.move(str(self.target), str(legacy))
+        (legacy / "info.json").write_text(
+            json.dumps({
+                "id": extension_installer.LEGACY_EXTENSION_ID,
+                "name": "OVLS Linux Support",
+                "version": "1.0.0",
+            }),
+            encoding="utf-8",
+        )
+        (legacy / "user-note.txt").write_text("keep", encoding="utf-8")
+
+        self.assertTrue(extension_installer.is_installed(str(self.prefix)))
+        with mock.patch.object(extension_installer, "_host_home", return_value=self.home):
+            state = installer.installed_state(str(self.prefix), str(SOURCE))
+        self.assertEqual(state["status"], "legacy_installed")
+        self.assertEqual(state["legacy_target"], str(legacy))
+
+        result = extension_installer.install_extension(
+            SOURCE, str(self.prefix), home=self.home
+        )
+        self.assertEqual(result["status"], "installed")
+        self.assertEqual(result["extension_migration"]["status"], "migrated")
+        self.assertFalse(legacy.exists())
+        self.assertTrue((self.target / "user-note.txt").is_file())
+        info = json.loads((self.target / "info.json").read_text(encoding="utf-8"))
+        self.assertEqual(info["id"], "ovls-linux-support")
+        self.assertEqual(info["name"], "OVLS - Linux Support")
+
+    def test_remove_extension_removes_legacy_only_install(self):
+        extension_installer.install_extension(SOURCE, str(self.prefix), home=self.home)
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        shutil.move(str(self.target), str(legacy))
+        (legacy / "user-note.txt").write_text("keep", encoding="utf-8")
+
+        removed = extension_installer.remove_extension(str(self.prefix))
+
+        self.assertEqual(removed["status"], "removed")
+        self.assertIn("info.json", removed["removed_files"])
+        self.assertIn("host.json", removed["removed_files"])
+        self.assertFalse((legacy / "info.json").exists())
+        self.assertTrue((legacy / "user-note.txt").is_file())
+        self.assertFalse(extension_installer.is_installed(str(self.prefix)))
+
+    def test_install_with_both_dirs_cleans_legacy_managed_files(self):
+        extension_installer.install_extension(SOURCE, str(self.prefix), home=self.home)
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        legacy.mkdir()
+        (legacy / "info.json").write_text(
+            json.dumps({
+                "id": extension_installer.LEGACY_EXTENSION_ID,
+                "name": "OVLS Linux Support",
+                "version": "1.0.0",
+            }),
+            encoding="utf-8",
+        )
+        (legacy / "user-note.txt").write_text("keep", encoding="utf-8")
+
+        with mock.patch.object(extension_installer, "_host_home", return_value=self.home):
+            state = installer.installed_state(str(self.prefix), str(SOURCE))
+        self.assertEqual(state["status"], "legacy_present")
+        self.assertTrue(state["legacy_present"])
+
+        result = extension_installer.install_extension(
+            SOURCE, str(self.prefix), home=self.home
+        )
+        self.assertEqual(result["status"], "unchanged")
+        self.assertEqual(result["extension_migration"]["status"], "legacy_cleaned")
+        self.assertFalse(result["extension_migration"]["legacy_dir_removed"])
+        self.assertFalse((legacy / "info.json").exists())
+        self.assertTrue((legacy / "user-note.txt").is_file())
+        with mock.patch.object(extension_installer, "_host_home", return_value=self.home):
+            state_after = installer.installed_state(str(self.prefix), str(SOURCE))
+        self.assertEqual(state_after["status"], "unchanged")
+        self.assertFalse(state_after["legacy_present"])
+
+        removed = extension_installer.remove_extension(str(self.prefix))
+        self.assertEqual(removed["status"], "removed")
+        self.assertFalse((self.target / "info.json").exists())
+        self.assertFalse((legacy / "info.json").exists())
+        self.assertTrue((legacy / "user-note.txt").is_file())
+
+    def test_install_migration_failure_keeps_legacy_untouched(self):
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "info.json").write_text('{"id": "ovls-json-ipc-v2"}', encoding="utf-8")
+        legacy.symlink_to(elsewhere, target_is_directory=True)
+
+        result = extension_installer.install_extension(
+            SOURCE, str(self.prefix), home=self.home
+        )
+
+        self.assertEqual(result["status"], "migration_failed")
+        self.assertEqual(result["extension_migration"]["status"], "unsafe")
+        self.assertTrue(legacy.is_symlink())
+        self.assertTrue((elsewhere / "info.json").is_file())
+        self.assertFalse(self.target.exists())
+
+    def test_existing_extension_dir_prefers_new_then_legacy(self):
+        plugins = self.vortex / "plugins"
+        legacy = plugins / extension_installer.LEGACY_EXTENSION_ID
+        self.assertEqual(extension_installer._existing_extension_dir(plugins), self.target)
+        legacy.mkdir()
+        self.assertEqual(extension_installer._existing_extension_dir(plugins), legacy)
+        self.target.mkdir()
+        (self.target / "info.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(extension_installer._existing_extension_dir(plugins), self.target)
+
+    def test_install_with_both_dirs_cleanup_partial_keeps_skipped_and_user_files(self):
+        extension_installer.install_extension(SOURCE, str(self.prefix), home=self.home)
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        legacy.mkdir()
+        (legacy / "info.json").write_text(
+            json.dumps({
+                "id": extension_installer.LEGACY_EXTENSION_ID,
+                "name": "OVLS Linux Support",
+                "version": "1.0.0",
+            }),
+            encoding="utf-8",
+        )
+        (legacy / "index.js").write_text("legacy index", encoding="utf-8")
+        host_dir = legacy / "host.json"
+        host_dir.mkdir()
+        (host_dir / "user-file").write_text("keep", encoding="utf-8")
+        (legacy / "user-note.txt").write_text("keep", encoding="utf-8")
+
+        result = extension_installer.install_extension(
+            SOURCE, str(self.prefix), home=self.home
+        )
+
+        self.assertEqual(result["status"], "unchanged")
+        self.assertEqual(result["extension_migration"]["status"], "legacy_cleanup_partial")
+        self.assertIn("host.json", result["extension_migration"]["skipped_files"])
+        self.assertIn("info.json", result["extension_migration"]["removed_files"])
+        self.assertFalse((legacy / "info.json").exists())
+        self.assertTrue((host_dir / "user-file").is_file())
+        self.assertTrue((legacy / "user-note.txt").is_file())
+        self.assertTrue((self.target / "info.json").is_file())
+
+    def test_refresh_bottles_snapshot_uses_legacy_dir_when_new_absent(self):
+        extension_installer.install_extension(SOURCE, str(self.prefix), home=self.home)
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        shutil.move(str(self.target), str(legacy))
+        snap_path = legacy / "bottles-discovery.json"
+        snap_path.unlink()
+
+        result = extension_installer.refresh_bottles_snapshot(str(self.prefix))
+
+        self.assertEqual(result["status"], "written")
+        self.assertEqual(result["target"], str(snap_path))
+        self.assertTrue(snap_path.is_file())
+        self.assertFalse(self.target.exists())
+
+    def test_install_migration_rename_error_keeps_legacy_untouched(self):
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        legacy.mkdir()
+        (legacy / "info.json").write_text(
+            json.dumps({
+                "id": extension_installer.LEGACY_EXTENSION_ID,
+                "name": "OVLS Linux Support",
+                "version": "1.0.0",
+            }),
+            encoding="utf-8",
+        )
+        (legacy / "user-note.txt").write_text("keep", encoding="utf-8")
+
+        with mock.patch.object(Path, "rename", side_effect=OSError("rename blocked")):
+            result = extension_installer.install_extension(
+                SOURCE, str(self.prefix), home=self.home
+            )
+
+        self.assertEqual(result["status"], "migration_failed")
+        self.assertEqual(result["extension_migration"]["status"], "error")
+        self.assertTrue(legacy.is_dir())
+        self.assertTrue((legacy / "user-note.txt").is_file())
+        self.assertFalse(self.target.exists())
+
+    def test_refresh_snapshot_with_empty_new_dir_uses_valid_legacy(self):
+        extension_installer.install_extension(SOURCE, str(self.prefix), home=self.home)
+        legacy = self.vortex / "plugins" / extension_installer.LEGACY_EXTENSION_ID
+        shutil.move(str(self.target), str(legacy))
+        self.target.mkdir()
+        snap_path = legacy / "bottles-discovery.json"
+        snap_path.unlink()
+
+        result = extension_installer.refresh_bottles_snapshot(str(self.prefix))
+
+        self.assertEqual(result["status"], "written")
+        self.assertEqual(result["target"], str(snap_path))
+        self.assertTrue(snap_path.is_file())
+        self.assertFalse((self.target / "bottles-discovery.json").exists())
+
     def test_extension_install_staging_cleanup_is_owner_aware(self):
         plugins = self.target.parent
         orphan = plugins / f".{extension_installer.EXTENSION_ID}-2147483647-orphan01.installing"

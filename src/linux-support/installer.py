@@ -1,7 +1,7 @@
 """Installer for the OVLS Linux Support components inside a Proton prefix.
 
 Installed components:
-  * Vortex Extension ``ovls-json-ipc-v2`` in ``%APPDATA%\\Vortex\\plugins``.
+  * Vortex Extension ``ovls-linux-support`` in ``%APPDATA%\\Vortex\\plugins``.
   * ``Steam/config/libraryfolders.vdf`` inside the prefix, created from the
     host Steam libraries so that Vortex discovers installed games without a
     manual path entry. Existing files are never rewritten.
@@ -257,15 +257,17 @@ def installed_state(prefix, source):
     """Compare installed Extension files with the source package."""
     _vortex_dir, plugins_dir = extension_installer.resolve_plugin_directory(prefix)
     target = plugins_dir / extension_installer.EXTENSION_ID
-    existing_host = extension_installer._read_installed_host(target)
+    legacy_target = plugins_dir / extension_installer.LEGACY_EXTENSION_ID
+    existing_target = target if (target.exists() or target.is_symlink()) else legacy_target
+    existing_host = extension_installer._read_installed_host(existing_target)
     existing_heroic = extension_installer._read_installed_file(
-        target, extension_installer.HEROIC_DISCOVERY_FILE
+        existing_target, extension_installer.HEROIC_DISCOVERY_FILE
     )
     existing_lutris = extension_installer._read_installed_file(
-        target, extension_installer.LUTRIS_DISCOVERY_FILE
+        existing_target, extension_installer.LUTRIS_DISCOVERY_FILE
     )
     existing_bottles = extension_installer._read_installed_file(
-        target, extension_installer.BOTTLES_DISCOVERY_FILE
+        existing_target, extension_installer.BOTTLES_DISCOVERY_FILE
     )
     try:
         source_dir, source_bytes = extension_installer._read_source_package(
@@ -288,6 +290,12 @@ def installed_state(prefix, source):
     result = {
         "extension_id": extension_installer.EXTENSION_ID,
         "target": str(target),
+        "legacy_target": str(legacy_target),
+        "legacy_present": (
+            legacy_target.is_dir()
+            and not legacy_target.is_symlink()
+            and (legacy_target / "info.json").is_file()
+        ),
         "source": str(source_dir),
         "source_sha256": {name: hashlib.sha256(data).hexdigest() for name, data in source_bytes.items()},
         "installed_sha256": {},
@@ -299,6 +307,14 @@ def installed_state(prefix, source):
         result["status"] = "invalid_target"
         return result
     if not target.is_dir():
+        if legacy_target.is_symlink() or (legacy_target.exists() and not legacy_target.is_dir()):
+            result["status"] = "invalid_target"
+            return result
+        if legacy_target.is_dir():
+            result["status"] = "legacy_installed"
+            result["legacy_present"] = True
+            result["missing"] = list(source_bytes)
+            return result
         result["status"] = "not_installed"
         result["missing"] = list(source_bytes)
         return result
@@ -345,6 +361,8 @@ def installed_state(prefix, source):
         result["status"] = "drifted"
     else:
         result["status"] = "unchanged"
+    if result["legacy_present"] and result["status"] == "unchanged":
+        result["status"] = "legacy_present"
     return result
 
 
@@ -415,7 +433,7 @@ def detect(prefix_path):
     result["plugins_dir_writable"] = os.access(plugins_dir, os.W_OK)
     result["other_extensions"] = sorted(
         entry.name for entry in plugins_dir.iterdir()
-        if entry.name != extension_installer.EXTENSION_ID
+        if entry.name not in extension_installer.EXTENSION_IDS
     ) if plugins_dir.is_dir() else []
     return result
 

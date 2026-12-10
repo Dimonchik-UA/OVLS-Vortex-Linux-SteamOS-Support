@@ -1,7 +1,7 @@
 {
-  "id": "ovls-json-ipc-v2",
-  "name": "OVLS Linux Support",
-  "version": "1.0.0",
+  "id": "ovls-linux-support",
+  "name": "OVLS - Linux Support",
+  "version": "1.0.2",
   "author": "OVLS",
   "description": "Staging folder fix and Vortex integration for OVLS on SteamOS/Linux"
 }

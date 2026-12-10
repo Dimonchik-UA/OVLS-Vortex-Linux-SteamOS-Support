@@ -14,7 +14,7 @@
 #
 # What it installs:
 #   1. A code copy in ~/.local/share/ovls (autonomous package)
-#   2. Vortex Extension `ovls-json-ipc-v2` into %APPDATA%\Vortex\plugins
+#   2. Vortex Extension `ovls-linux-support` into %APPDATA%\Vortex\plugins
 #   3. Steam/config/libraryfolders.vdf inside the prefix (only if missing)
 #   4. Vortex uninstall registration in the prefix registry (only if missing
 #      or broken; a verified backup of system.reg is written first)

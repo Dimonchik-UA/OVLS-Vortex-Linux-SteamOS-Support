@@ -924,7 +924,7 @@ class TestLutrisSnapshotExtensionIntegration(unittest.TestCase):
         )
         (self.vortex / "plugins").mkdir(parents=True)
         self.ext_source = Path(__file__).resolve().parents[2] / "src" / "extension"
-        self.target = self.vortex / "plugins" / "ovls-json-ipc-v2"
+        self.target = self.vortex / "plugins" / "ovls-linux-support"
         # Isolate from the real Lutris configuration on the host, but keep an
         # explicitly passed install_dir working (used by refresh tests).
         self._real_find_installs = lutris.find_all_lutris_installs

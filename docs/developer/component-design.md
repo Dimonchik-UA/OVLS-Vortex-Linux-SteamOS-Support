@@ -153,7 +153,7 @@ GitHub Releases update support for Manager: checks the public `Dimonchik-UA/OVLS
 ## Extension Components
 
 ### `info.json`
-Extension manifest: id (`ovls-json-ipc-v2`, retained as the installed plugin identifier for compatibility), name, version, description.
+Extension manifest: id (`ovls-linux-support`; legacy installs under `ovls-json-ipc-v2` are migrated on install), name, version, description.
 
 ### `index.js`
 Extension logic: initializes the extension, detects the deployment-failure notification and offers/applies the staging-folder fix through the Vortex API, and delivers the pending NXM handoff file (`ovls-pending-nxm.json`) when present. It also applies Heroic, Lutris and Bottles discovery snapshots via `heroicDiscovery.js`, `lutrisDiscovery.js` and `bottlesDiscovery.js`: startup apply plus periodic polling (fingerprint by `mtimeMs+size`), re-apply on snapshot change (including missing/invalid snapshot states), bounded retry on incomplete discovery, and no changes to Vortex files or settings. File-based JSON IPC was removed with the IPC channel.

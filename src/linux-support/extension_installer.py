@@ -14,7 +14,9 @@ import steam
 import tempfiles
 
 
-EXTENSION_ID = "ovls-json-ipc-v2"
+EXTENSION_ID = "ovls-linux-support"
+LEGACY_EXTENSION_ID = "ovls-json-ipc-v2"
+EXTENSION_IDS = (EXTENSION_ID, LEGACY_EXTENSION_ID)
 MANAGED_FILES = ("info.json", "index.js", "heroicDiscovery.js", "lutrisDiscovery.js", "bottlesDiscovery.js")
 # Generated on install: describes the Windows view of the host mods directory so
 # the extension can offer a same-drive staging folder. Removed with the rest.
@@ -34,6 +36,116 @@ BOTTLES_DISCOVERY_FILE = bottles.DISCOVERY_SNAPSHOT_FILENAME
 # scans the plugin directory (renderer.js: /\.installing$/i.test(name)).
 # Staging there keeps a leftover from an interrupted run invisible to Vortex.
 STAGING_SUFFIX = ".installing"
+
+
+def _existing_extension_dir(plugins_dir):
+    """Return the usable Extension dir: new if present, else legacy, else new.
+
+    A bare new directory without ``info.json`` (for example from an
+    interrupted install) does not shadow a valid legacy installation for
+    reads/refreshes; install will still target the new directory.
+    """
+    new = plugins_dir / EXTENSION_ID
+    if new.is_symlink() or (new.exists() and not new.is_dir()):
+        return new
+    if new.is_dir() and (new / "info.json").is_file():
+        return new
+    legacy = plugins_dir / LEGACY_EXTENSION_ID
+    if legacy.exists() or legacy.is_symlink():
+        return legacy
+    return new
+
+
+def _migrate_legacy_extension_dir(plugins_dir):
+    """Rename a legacy Extension directory to the new name when safe.
+
+    Only a plain legacy directory is renamed, and only when the new
+    directory does not already exist. On any failure the legacy directory
+    is left untouched and the caller must not proceed as if migrated.
+    """
+    new = plugins_dir / EXTENSION_ID
+    legacy = plugins_dir / LEGACY_EXTENSION_ID
+    base = {"target": str(new), "legacy_target": str(legacy)}
+    if not legacy.exists() and not legacy.is_symlink():
+        return {"status": "absent", **base}
+    if new.exists() or new.is_symlink():
+        return {"status": "both_present", **base}
+    if legacy.is_symlink() or not legacy.is_dir():
+        return {
+            "status": "unsafe",
+            "reason": f"Legacy Extension path is not a plain directory: {legacy}",
+            **base,
+        }
+    try:
+        legacy.rename(new)
+    except OSError as exc:
+        return {"status": "error", "reason": str(exc), **base}
+    return {"status": "migrated", **base}
+
+
+def _cleanup_legacy_managed_files(plugins_dir):
+    """Remove only OVLS-managed files from a legacy Extension directory."""
+    legacy = plugins_dir / LEGACY_EXTENSION_ID
+    base = {"target": str(plugins_dir / EXTENSION_ID), "legacy_target": str(legacy)}
+    if not legacy.exists() and not legacy.is_symlink():
+        return {"status": "absent", **base}
+    if legacy.is_symlink() or not legacy.is_dir():
+        return {
+            "status": "unsafe",
+            "reason": f"Legacy Extension path is not a plain directory: {legacy}",
+            **base,
+        }
+    removed = []
+    skipped = []
+    for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE, LUTRIS_DISCOVERY_FILE, BOTTLES_DISCOVERY_FILE):
+        package_file = legacy / name
+        if package_file.is_symlink() or not package_file.exists():
+            continue
+        if not package_file.is_file():
+            skipped.append(name)
+            continue
+        try:
+            package_file.unlink()
+        except OSError:
+            skipped.append(name)
+            continue
+        removed.append(name)
+    remaining = sorted(entry.name for entry in legacy.iterdir())
+    directory_removed = False
+    if not remaining and not skipped:
+        try:
+            legacy.rmdir()
+            directory_removed = True
+        except OSError:
+            skipped.append(".")
+    return {
+        "status": "legacy_cleanup_partial" if skipped else "legacy_cleaned",
+        "removed_files": removed,
+        "skipped_files": skipped,
+        "remaining_files": remaining,
+        "legacy_dir_removed": directory_removed,
+        **base,
+    }
+
+
+def _finish_extension_migration(plugins_dir, migration):
+    """Complete a both-present migration after the new install succeeds."""
+    if migration.get("status") != "both_present":
+        return migration
+    cleanup = _cleanup_legacy_managed_files(plugins_dir)
+    finished = dict(migration)
+    finished["removed_files"] = cleanup.get("removed_files", [])
+    finished["skipped_files"] = cleanup.get("skipped_files", [])
+    finished["remaining_files"] = cleanup.get("remaining_files", [])
+    finished["legacy_dir_removed"] = cleanup.get("legacy_dir_removed", False)
+    if cleanup["status"] == "legacy_cleaned":
+        finished["status"] = "legacy_cleaned"
+    elif cleanup["status"] == "legacy_cleanup_partial":
+        finished["status"] = "legacy_cleanup_partial"
+    elif cleanup["status"] == "unsafe":
+        finished["status"] = "legacy_cleanup_failed"
+        finished["reason"] = cleanup.get("reason", "")
+    return finished
 
 
 class HostMapRepairError(ValueError):
@@ -877,10 +989,11 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
     if target.exists() and not target.is_dir():
         raise ValueError(f"Extension target exists and is not a directory: {target}")
 
-    existing_host = _read_installed_host(target)
-    existing_heroic = _read_installed_file(target, HEROIC_DISCOVERY_FILE)
-    existing_lutris = _read_installed_file(target, LUTRIS_DISCOVERY_FILE)
-    existing_bottles = _read_installed_file(target, BOTTLES_DISCOVERY_FILE)
+    existing_target = _existing_extension_dir(plugins_dir)
+    existing_host = _read_installed_host(existing_target)
+    existing_heroic = _read_installed_file(existing_target, HEROIC_DISCOVERY_FILE)
+    existing_lutris = _read_installed_file(existing_target, LUTRIS_DISCOVERY_FILE)
+    existing_bottles = _read_installed_file(existing_target, BOTTLES_DISCOVERY_FILE)
     try:
         source, source_bytes = _read_source_package(
             source_path, prefix_path, home=home, steam_root=steam_root,
@@ -896,13 +1009,13 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             "host_map_issues": _host_map_issues(existing_host, prefix_path),
         }
     host_map_issues = _host_map_issues(existing_host, prefix_path)
-    host_path = target / HOST_FILE
+    host_path = existing_target / HOST_FILE
     stale_host = (
         HOST_FILE not in source_bytes
         and (host_path.is_symlink() or host_path.exists())
     )
 
-    if target.is_dir() and stale_host:
+    if existing_target.is_dir() and stale_host:
         return {
             "status": "stale_host",
             "extension_id": EXTENSION_ID,
@@ -913,15 +1026,15 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
 
     # A directory, FIFO or symlink at a managed name must be reported, never
     # replaced partially or silently skipped.
-    if target.is_dir() and (host_path.is_symlink() or (host_path.exists() and not host_path.is_file())):
+    if existing_target.is_dir() and (host_path.is_symlink() or (host_path.exists() and not host_path.is_file())):
         return {
             "status": "invalid_host_file",
             "extension_id": EXTENSION_ID,
             "target": str(target),
             "invalid_host_file": str(host_path),
         }
-    heroic_path = target / HEROIC_DISCOVERY_FILE
-    if target.is_dir() and (
+    heroic_path = existing_target / HEROIC_DISCOVERY_FILE
+    if existing_target.is_dir() and (
         heroic_path.is_symlink() or (heroic_path.exists() and not heroic_path.is_file())
     ):
         return {
@@ -930,8 +1043,8 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             "target": str(target),
             "invalid_managed_file": str(heroic_path),
         }
-    lutris_path = target / LUTRIS_DISCOVERY_FILE
-    if target.is_dir() and (
+    lutris_path = existing_target / LUTRIS_DISCOVERY_FILE
+    if existing_target.is_dir() and (
         lutris_path.is_symlink() or (lutris_path.exists() and not lutris_path.is_file())
     ):
         return {
@@ -940,8 +1053,8 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             "target": str(target),
             "invalid_managed_file": str(lutris_path),
         }
-    bottles_path = target / BOTTLES_DISCOVERY_FILE
-    if target.is_dir() and (
+    bottles_path = existing_target / BOTTLES_DISCOVERY_FILE
+    if existing_target.is_dir() and (
         bottles_path.is_symlink() or (bottles_path.exists() and not bottles_path.is_file())
     ):
         return {
@@ -949,6 +1062,17 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             "extension_id": EXTENSION_ID,
             "target": str(target),
             "invalid_managed_file": str(bottles_path),
+        }
+
+    migration = _migrate_legacy_extension_dir(plugins_dir)
+    if migration["status"] in ("unsafe", "error"):
+        return {
+            "status": "migration_failed",
+            "extension_id": EXTENSION_ID,
+            "target": str(target),
+            "legacy_target": migration["legacy_target"],
+            "reason": migration.get("reason", ""),
+            "extension_migration": migration,
         }
 
     if target.is_dir() and all(
@@ -969,10 +1093,12 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             staging_folders = ensure_staging_folders(str(prefix_path))
         except Exception as exc:  # pragma: no cover - helper never raises
             staging_folders = {"status": "error", "reason": str(exc), "created": []}
+        migration = _finish_extension_migration(plugins_dir, migration)
         return {
             "status": "unchanged",
             "extension_id": EXTENSION_ID,
             "target": str(target),
+            "extension_migration": migration,
             "files": list(source_bytes),
             "host_map_issues": host_map_issues,
             "epic_managed": epic_managed,
@@ -994,9 +1120,10 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
             backups.append(str(backup_dir / name))
 
     plugins_dir.mkdir(parents=True, exist_ok=True)
-    tempfiles.cleanup_orphaned_dirs(
-        plugins_dir, f".{EXTENSION_ID}-", STAGING_SUFFIX
-    )
+    for extension_id in EXTENSION_IDS:
+        tempfiles.cleanup_orphaned_dirs(
+            plugins_dir, f".{extension_id}-", STAGING_SUFFIX
+        )
     staging_dir = Path(tempfile.mkdtemp(
         prefix=f".{EXTENSION_ID}-{os.getpid()}-",
         suffix=STAGING_SUFFIX,
@@ -1026,10 +1153,12 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
         staging_folders = ensure_staging_folders(str(prefix_path))
     except Exception as exc:  # pragma: no cover - helper never raises
         staging_folders = {"status": "error", "reason": str(exc), "created": []}
+    migration = _finish_extension_migration(plugins_dir, migration)
     return {
         "status": "installed",
         "extension_id": EXTENSION_ID,
         "target": str(target),
+        "extension_migration": migration,
         "files": list(source_bytes),
         "source": str(source),
         "backups": backups,
@@ -1043,50 +1172,85 @@ def install_extension(source_path, prefix_path, backup_dir=None, home=None, stea
 def remove_extension(prefix_path):
     """Remove only the files owned by this Extension.
 
-    The Extension directory itself is removed only when it holds nothing else,
-    so files added by the user into the managed directory are never deleted.
-    Every neighbouring plugin is left untouched.
+    Both the current and legacy Extension directories are handled so a
+    pre-rename installation can be removed without first migrating it.
+    The Extension directory itself is removed only when it holds nothing
+    else, so files added by the user into a managed directory are never
+    deleted. Every neighbouring plugin is left untouched.
     """
     _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
-    target = plugins_dir / EXTENSION_ID
-    if target.is_symlink():
-        raise ValueError(f"Refusing to remove through a symlinked Extension directory: {target}")
-    if not target.exists():
+    new_target = plugins_dir / EXTENSION_ID
+    targets = []
+    for extension_id in EXTENSION_IDS:
+        target = plugins_dir / extension_id
+        if target.is_symlink() or target.exists():
+            targets.append(target)
+    if not targets:
         return {
             "status": "not_installed",
             "extension_id": EXTENSION_ID,
-            "target": str(target),
+            "target": str(new_target),
             "removed_files": [],
         }
-    if not target.is_dir():
-        raise ValueError(f"Extension target exists and is not a directory: {target}")
+    for target in targets:
+        if target.is_symlink():
+            raise ValueError(f"Refusing to remove through a symlinked Extension directory: {target}")
+        if not target.is_dir():
+            raise ValueError(f"Extension target exists and is not a directory: {target}")
 
-    removed = []
-    skipped = []
-    for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE, LUTRIS_DISCOVERY_FILE, BOTTLES_DISCOVERY_FILE):
-        package_file = target / name
-        if package_file.is_symlink() or not package_file.exists():
-            continue
-        if not package_file.is_file():
-            skipped.append(name)
-            continue
-        package_file.unlink()
-        removed.append(name)
+    def remove_from(target):
+        removed = []
+        skipped = []
+        for name in MANAGED_FILES + (HOST_FILE, HEROIC_DISCOVERY_FILE, LUTRIS_DISCOVERY_FILE, BOTTLES_DISCOVERY_FILE):
+            package_file = target / name
+            if package_file.is_symlink() or not package_file.exists():
+                continue
+            if not package_file.is_file():
+                skipped.append(name)
+                continue
+            package_file.unlink()
+            removed.append(name)
+        remaining = sorted(entry.name for entry in target.iterdir())
+        directory_removed = False
+        if not remaining and not skipped:
+            target.rmdir()
+            directory_removed = True
+        return removed, skipped, remaining, directory_removed
 
-    remaining = sorted(entry.name for entry in target.iterdir())
-    directory_removed = False
-    if not remaining and not skipped:
-        target.rmdir()
-        directory_removed = True
+    results = [(target, *remove_from(target)) for target in targets]
+    if len(results) == 1:
+        target, removed, skipped, remaining, directory_removed = results[0]
+        return {
+            "status": "removed",
+            "extension_id": target.name,
+            "target": str(target),
+            "removed_files": removed,
+            "skipped_files": skipped,
+            "directory_removed": directory_removed,
+            "remaining_files": remaining,
+        }
 
     return {
         "status": "removed",
         "extension_id": EXTENSION_ID,
-        "target": str(target),
-        "removed_files": removed,
-        "skipped_files": skipped,
-        "directory_removed": directory_removed,
-        "remaining_files": remaining,
+        "target": str(new_target),
+        "targets": [str(target) for target, _removed, _skipped, _remaining, _dir_removed in results],
+        "removed_files": [
+            f"{target.name}/{name}"
+            for target, removed, _skipped, _remaining, _dir_removed in results
+            for name in removed
+        ],
+        "skipped_files": [
+            f"{target.name}/{name}"
+            for target, _removed, skipped, _remaining, _dir_removed in results
+            for name in skipped
+        ],
+        "directory_removed": all(result[4] for result in results),
+        "remaining_files": [
+            f"{target.name}/{name}"
+            for target, _removed, _skipped, remaining, _dir_removed in results
+            for name in remaining
+        ],
     }
 
 
@@ -1173,10 +1337,13 @@ def is_installed(prefix_path):
         _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
     except (OSError, ValueError):
         return False
-    target = plugins_dir / EXTENSION_ID
-    if target.is_symlink() or not target.is_dir():
-        return False
-    return (target / "info.json").is_file()
+    for extension_id in EXTENSION_IDS:
+        target = plugins_dir / extension_id
+        if target.is_symlink() or not target.is_dir():
+            continue
+        if (target / "info.json").is_file():
+            return True
+    return False
 
 
 def refresh_heroic_snapshot(prefix_path, home=None):
@@ -1189,7 +1356,7 @@ def refresh_heroic_snapshot(prefix_path, home=None):
         _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
     except (OSError, ValueError) as exc:
         return {"status": "unresolved", "reason": str(exc)}
-    target = plugins_dir / EXTENSION_ID
+    target = _existing_extension_dir(plugins_dir)
     if target.is_symlink() or not target.is_dir():
         return {"status": "not_installed", "target": str(target)}
     snapshot_path = target / HEROIC_DISCOVERY_FILE
@@ -1239,7 +1406,7 @@ def refresh_lutris_snapshot(prefix_path, install_dir=None):
         _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
     except (OSError, ValueError) as exc:
         return {"status": "unresolved", "reason": str(exc)}
-    target = plugins_dir / EXTENSION_ID
+    target = _existing_extension_dir(plugins_dir)
     if target.is_symlink() or not target.is_dir():
         return {"status": "not_installed", "target": str(target)}
     snapshot_path = target / LUTRIS_DISCOVERY_FILE
@@ -1293,7 +1460,7 @@ def refresh_bottles_snapshot(prefix_path, base_dir=None):
         _vortex_dir, plugins_dir = _resolve_plugin_directory(prefix_path)
     except (OSError, ValueError) as exc:
         return {"status": "unresolved", "reason": str(exc)}
-    target = plugins_dir / EXTENSION_ID
+    target = _existing_extension_dir(plugins_dir)
     if target.is_symlink() or not target.is_dir():
         return {"status": "not_installed", "target": str(target)}
     snapshot_path = target / BOTTLES_DISCOVERY_FILE

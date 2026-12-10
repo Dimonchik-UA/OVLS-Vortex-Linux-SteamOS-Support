@@ -1834,6 +1834,47 @@ context.registerGame({
             ],
         )
 
+    def test_bundled_game_id_call_provides_game_names(self):
+        bundled = (
+            self.prefix / "pfx" / "drive_c" / "Program Files" / "Vortex"
+            / "resources" / "app.asar.unpacked" / "bundledPlugins"
+        )
+        self._write_extension(
+            bundled / "game-falloutnv",
+            "const d={en:`English`},f=(0,l.VortexGameId)(`falloutnv`),p=`store`;"
+            "context.registerGame({id:f,name:`Fallout:\\tNew Vegas`,shortName:`New Vegas`});",
+            main="index.cjs",
+        )
+        self._write_extension(
+            bundled / "game-7daystodie",
+            "const y=VortexGameId(`7daystodie`);"
+            "context.registerGame({id:y,name:`7 Days to Die`});",
+            main="index.cjs",
+        )
+        self._write_extension(
+            bundled / "game-skyrimse",
+            "const s=api.GameId(`skyrimse`);"
+            "context.registerGame({id:s,name:`Skyrim Special Edition`});",
+            main="index.cjs",
+        )
+        values = {
+            b"settings###gameMode###discovered###falloutnv###path": b'{"store":"steam"}',
+            b"settings###gameMode###discovered###7daystodie###path": b'{"store":"steam"}',
+            b"settings###gameMode###discovered###skyrimse###path": b'{"store":"steam"}',
+        }
+
+        menu = self._games_menu(values)
+
+        self.assertEqual(
+            menu,
+            [
+                ("game:7daystodie", "🎮 7 Days to Die"),
+                ("game:falloutnv", "🎮 Fallout: New Vegas"),
+                ("game:skyrimse", "🎮 Skyrim Special Edition"),
+                ("back", "⬅️ Back"),
+            ],
+        )
+
     def test_template_literal_with_interpolation_is_not_used_as_name(self):
         script = (
             "const who=`Unknown`;context.registerGame({id:`game1`,name:`Bad ${who}`});"

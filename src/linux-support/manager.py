@@ -840,20 +840,34 @@ def _js_literal(token, constants):
 def _entry_constants(text):
     """Simple local string constants, including comma-separated declarations."""
     constants = {}
+
+    def add_constant(name, token):
+        value = _js_literal(token, {})
+        if value is None:
+            return
+        if name in constants and constants[name] != value:
+            constants.pop(name)
+        else:
+            constants[name] = value
+
     declarator = re.compile(
         r"(?:\b(?:const|let|var)\s+|,)\s*"
         r"([A-Za-z_$][\w$]*)\s*=\s*"
         r"(`(?:\\.|[^`])*`|'(?:\\.|[^'])*'|\"(?:\\.|[^\"])*\")"
     )
     for match in declarator.finditer(text):
-        name = match.group(1)
-        value = _js_literal(match.group(2), {})
-        if value is None:
-            continue
-        if name in constants and constants[name] != value:
-            constants.pop(name)
-        else:
-            constants[name] = value
+        add_constant(match.group(1), match.group(2))
+
+    # Some bundled plugins assign the id through a *GameId(...) helper call
+    # instead of a plain string literal, e.g. (0, l.VortexGameId)(`falloutnv`).
+    game_id_call = re.compile(
+        r"(?:\b(?:const|let|var)\s+|,)\s*"
+        r"([A-Za-z_$][\w$]*)\s*=\s*"
+        r"(?:\(\s*0\s*,\s*[\w$.]*GameId\s*\)|[\w$.]*GameId)\s*"
+        r"\(\s*(`(?:\\.|[^`])*`|'(?:\\.|[^'])*'|\"(?:\\.|[^\"])*\")\s*\)"
+    )
+    for match in game_id_call.finditer(text):
+        add_constant(match.group(1), match.group(2))
     return constants
 
 

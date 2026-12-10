@@ -948,7 +948,7 @@ class TestExtensionDelivery(BottlesTestCase):
         )
         (vortex / "plugins").mkdir(parents=True)
         self.ext_source = Path(__file__).resolve().parents[2] / "src" / "extension"
-        self.target = vortex / "plugins" / "ovls-json-ipc-v2"
+        self.target = vortex / "plugins" / "ovls-linux-support"
 
     def test_install_writes_bottles_files(self):
         import extension_installer
@@ -1001,7 +1001,7 @@ class TestExtensionDelivery(BottlesTestCase):
             str(self.ext_source), str(prefix), home=self.home
         )
         self.assertIn(result["status"], ("installed", "unchanged"))
-        target = vortex / "plugins" / "ovls-json-ipc-v2"
+        target = vortex / "plugins" / "ovls-linux-support"
         self.assertTrue((target / "bottles-discovery.json").is_file())
 
     def test_full_cycle_install_verify_refresh_remove(self):

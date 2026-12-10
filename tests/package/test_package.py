@@ -175,7 +175,7 @@ class PackageTest(unittest.TestCase):
         self.assertTrue((self.app / "README.md").is_file(), "user guide must be installed")
         self.assertIn("README.md", (self.app / "MANIFEST.sha256").read_text(encoding="utf-8"))
         self.assertEqual(
-            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0"
+            (self.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.2"
         )
         self.assertTrue((self.app / "install.sh").is_file())
         self.assertTrue((self.app / "src" / "linux-support" / "ovls.py").is_file())
@@ -972,9 +972,9 @@ class PackageTest(unittest.TestCase):
         self._install()
         core_file = self.package / "src" / "linux-support" / "core.py"
         original = core_file.read_text(encoding="utf-8")
-        self.assertIn('VERSION = "1.0.0"', original)
+        self.assertIn('VERSION = "1.0.2"', original)
         core_file.write_text(
-            original.replace('VERSION = "1.0.0"', 'VERSION = "0.3.1"'),
+            original.replace('VERSION = "1.0.2"', 'VERSION = "0.3.1"'),
             encoding="utf-8",
         )
 
@@ -1001,7 +1001,7 @@ class PackageTest(unittest.TestCase):
                 self._install(update=True)
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
-        self.assertEqual(updater.current_local_version(), "1.0.0")
+        self.assertEqual(updater.current_local_version(), "1.0.2")
 
     def test_install_fails_when_post_install_verification_fails(self):
         self._install()
@@ -1009,7 +1009,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.2"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -1052,7 +1052,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "updated")
         self.assertEqual(result["copy"]["changed"], [])
         self.assertEqual(result["copy"]["stale"], [])
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.0")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8").strip(), "1.0.2")
         self.assertTrue((self.app / "MANIFEST.sha256").is_file())
 
     def test_repeated_update_of_same_version_is_still_idempotent(self):
@@ -1070,7 +1070,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.2"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -1081,7 +1081,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), original_version)
         self.assertIn(
-            'VERSION = "1.0.0"',
+            'VERSION = "1.0.2"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -1091,7 +1091,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.2"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -1102,7 +1102,7 @@ class PackageTest(unittest.TestCase):
 
         self.assertFalse((self.app / "VERSION").exists())
         self.assertIn(
-            'VERSION = "1.0.0"',
+            'VERSION = "1.0.2"',
             (self.app / "src" / "linux-support" / "core.py").read_text(encoding="utf-8"),
         )
 
@@ -1112,7 +1112,7 @@ class PackageTest(unittest.TestCase):
         core_file = self.package / "src" / "linux-support" / "core.py"
         core_file.write_text(
             core_file.read_text(encoding="utf-8").replace(
-                'VERSION = "1.0.0"', 'VERSION = "0.3.1"'
+                'VERSION = "1.0.2"', 'VERSION = "0.3.1"'
             ),
             encoding="utf-8",
         )
@@ -1132,8 +1132,8 @@ class PackageTest(unittest.TestCase):
 
         self.assertEqual(state["status"], "ok")
         self.assertEqual(state["version_status"], "ok")
-        self.assertEqual(state["version"], "1.0.0")
-        self.assertEqual(state["expected_version"], "1.0.0")
+        self.assertEqual(state["version"], "1.0.2")
+        self.assertEqual(state["expected_version"], "1.0.2")
 
     def test_manifest_status_rejects_outdated_version(self):
         self._install()
@@ -1187,7 +1187,7 @@ class PackageTest(unittest.TestCase):
             )
 
         self.assertEqual(result["copy"]["status"], "unchanged")
-        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "1.0.0\n")
+        self.assertEqual((self.app / "VERSION").read_text(encoding="utf-8"), "1.0.2\n")
         self.assertEqual(package.manifest_status()["status"], "ok")
 
     def test_self_refresh_dry_run_with_stale_version_writes_nothing(self):
@@ -1210,7 +1210,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(result["copy"]["status"], "would_update")
         self.assertEqual(
             result["copy"]["version_repair"],
-            {"current": "0.0.1", "expected": "1.0.0"},
+            {"current": "0.0.1", "expected": "1.0.2"},
         )
 
     def test_failed_chmod_removes_already_copied_file(self):
@@ -1239,7 +1239,7 @@ class PackageTest(unittest.TestCase):
     def test_manifest_status_rejects_version_symlink_and_update_replaces_it(self):
         self._install()
         target = self.app / "version-target"
-        target.write_text("1.0.0\n", encoding="utf-8")
+        target.write_text("1.0.2\n", encoding="utf-8")
         version = self.app / "VERSION"
         version.unlink()
         version.symlink_to(target)
@@ -1251,7 +1251,7 @@ class PackageTest(unittest.TestCase):
         self._install(update=True)
 
         self.assertFalse(version.is_symlink())
-        self.assertEqual(version.read_text(encoding="utf-8"), "1.0.0\n")
+        self.assertEqual(version.read_text(encoding="utf-8"), "1.0.2\n")
 
     def test_manifest_status_rejects_conflicting_core_versions(self):
         self._install()

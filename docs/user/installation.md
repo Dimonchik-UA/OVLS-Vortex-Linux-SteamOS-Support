@@ -254,7 +254,7 @@ OVLS-owned discovery data may also be stored in the selected prefix and under th
 - `$XDG_CONFIG_HOME/ovls/config.json` (selected Proton prefix; default `~/.config/ovls/config.json`)
 - `$XDG_CONFIG_HOME/mimeapps.list` and `$XDG_DATA_HOME/applications/mimeapps.list` (NXM handler registration)
 - `$XDG_STATE_HOME/ovls/launch.log` (default `~/.local/state/ovls/launch.log`) and `$XDG_DATA_HOME/ovls/nxm.log`
-- `<prefix>/pfx/drive_c/users/<profile>/AppData/Roaming/Vortex/plugins/ovls-json-ipc-v2/{info.json,index.js,heroicDiscovery.js,lutrisDiscovery.js,bottlesDiscovery.js,host.json}` plus generated `heroic-discovery.json` / `lutris-discovery.json` / `bottles-discovery.json` (Extension inside the selected prefix; `host.json` and the snapshots are generated on install). For a classic Bottles bottle the same Extension directory sits under the bottle root (`drive_c/users/<profile>/…`) instead of under `pfx/`.
+- `<prefix>/pfx/drive_c/users/<profile>/AppData/Roaming/Vortex/plugins/ovls-linux-support/{info.json,index.js,heroicDiscovery.js,lutrisDiscovery.js,bottlesDiscovery.js,host.json}` plus generated `heroic-discovery.json` / `lutris-discovery.json` / `bottles-discovery.json` (Extension inside the selected prefix; `host.json` and the snapshots are generated on install). For a classic Bottles bottle the same Extension directory sits under the bottle root (`drive_c/users/<profile>/…`) instead of under `pfx/`. Existing installs under `ovls-json-ipc-v2` are migrated to `ovls-linux-support` on install/update; uninstall removes OVLS-managed files from either directory and keeps your own files.
 
 ### Backups
 

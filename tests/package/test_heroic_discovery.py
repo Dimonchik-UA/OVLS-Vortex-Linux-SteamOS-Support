@@ -1088,7 +1088,7 @@ class HeroicDiscoveryExtensionIntegrationTest(unittest.TestCase):
         )
         (self.vortex / "plugins").mkdir(parents=True)
         self.ext_source = Path(__file__).resolve().parents[2] / "src" / "extension"
-        self.target = self.vortex / "plugins" / "ovls-json-ipc-v2"
+        self.target = self.vortex / "plugins" / "ovls-linux-support"
         # Isolate from real Heroic config on the host.
         self._heroic_patch = mock.patch("heroic.find_all_heroic_configs", return_value=[])
         self._heroic_patch.start()
@@ -1423,7 +1423,7 @@ class HeroicDiscoverySnapshotValidationTest(unittest.TestCase):
             vortex = prefix / "pfx" / "drive_c" / "users" / "steamuser" / "AppData" / "Roaming" / "Vortex"
             (vortex / "plugins").mkdir(parents=True)
             ext_source = Path(__file__).resolve().parents[2] / "src" / "extension"
-            target = vortex / "plugins" / "ovls-json-ipc-v2"
+            target = vortex / "plugins" / "ovls-linux-support"
             with mock.patch("heroic.find_all_heroic_configs", return_value=[]):
                 extension_installer.install_extension(str(ext_source), str(prefix), home=home)
                 snap_path = target / "heroic-discovery.json"

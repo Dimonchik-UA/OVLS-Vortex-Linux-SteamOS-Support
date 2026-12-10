@@ -2,6 +2,22 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 1.0.2
+
+**Status:** released 2026-12-10 as `v1.0.2`.
+
+Renames the Vortex Extension, updates GitHub repository links after the repository rename, and fixes OVLS Manager game-name resolution for current bundled Vortex plugins.
+
+### Changed
+
+- The Vortex Extension is now installed as `ovls-linux-support` and displayed in Vortex as `OVLS - Linux Support`. Existing installations under the legacy `ovls-json-ipc-v2` directory are migrated on install/update; uninstall removes OVLS-managed files from either directory and keeps your own files.
+- Documentation now shows the same emojis as the graphical Installer and Manager menus.
+
+### Fixed
+
+- Repository links and GitHub Releases update checks now use the current repository name `OVLS-Vortex-Linux-SteamOS-Support` in the README, installer package, desktop shortcut, documentation and updater.
+- OVLS Manager now resolves game names from bundled Vortex game plugins that assign the game id through a `*GameId(...)` call, so supported games such as Fallout: New Vegas are shown by name instead of "Untitled game".
+
 ## 1.0.0
 
 **Status:** released 2026-12-09 as `v1.0.0`.

@@ -79,6 +79,7 @@ class TempFilesTest(unittest.TestCase):
         dir_cases = [
             (".ovls-stage-", ""),
             ("ovls-update-", ""),
+            (".ovls-linux-support-", ".installing"),
             (".ovls-json-ipc-v2-", ".installing"),
         ]
         for name_prefix, suffix in dir_cases:
