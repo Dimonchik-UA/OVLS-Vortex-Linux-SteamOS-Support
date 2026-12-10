@@ -29,13 +29,24 @@ class StateV2Error(OSError):
     """The state.v2 snapshot could not be read consistently."""
 
 
+def _make_crc32c_table() -> tuple[int, ...]:
+    table = []
+    for value in range(256):
+        crc = value
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+        table.append(crc)
+    return tuple(table)
+
+
+_CRC32C_TABLE = _make_crc32c_table()
+
+
 def crc32c(data: bytes) -> int:
     """CRC32C with polynomial 0x82F63B78 (same as LevelDB)."""
     crc = 0xFFFFFFFF
     for byte in data:
-        crc ^= byte
-        for _ in range(8):
-            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+        crc = _CRC32C_TABLE[(crc ^ byte) & 0xFF] ^ (crc >> 8)
     return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
 
 
@@ -110,8 +121,11 @@ def _snappy_decompress(data: bytes) -> bytes:
             pos += 4
         if offset == 0 or offset > len(out):
             raise StateV2Error("invalid Snappy copy offset")
-        for _ in range(count):
-            out.append(out[-offset])
+        while count:
+            take = min(count, offset)
+            start = len(out) - offset
+            out.extend(out[start:start + take])
+            count -= take
     if len(out) != expected:
         raise StateV2Error("Snappy size mismatch")
     return bytes(out)
@@ -445,7 +459,7 @@ def _read_once(db_dir: Path) -> tuple[dict[bytes, bytes], set[str]]:
         path = db_dir / f"{number:06d}.ldb"
         entries.extend(_read_table(_read_bytes(path, noatime_files)))
 
-    expected_sequence = manifest["last_sequence"] + 1
+    expected_sequence = None
     for path, size in wals:
         number = int(path.stem)
         is_prev = (manifest["prev_log_number"] != 0
@@ -454,12 +468,22 @@ def _read_once(db_dir: Path) -> tuple[dict[bytes, bytes], set[str]]:
         for record in records:
             sequence, count, batch_entries = _parse_batch(record)
             if not is_prev:
-                if sequence != expected_sequence:
+                if expected_sequence is None:
+                    # The first WAL batch may overlap last_sequence: writes
+                    # appended after a memtable switch can already be counted
+                    # in the MANIFEST edit while remaining only in the WAL.
+                    if sequence > manifest["last_sequence"] + 1:
+                        raise StateV2Error(
+                            f"non-contiguous WAL sequence in {path.name}: "
+                            f"expected {manifest['last_sequence'] + 1}, "
+                            f"got {sequence}"
+                        )
+                elif sequence != expected_sequence:
                     raise StateV2Error(
                         f"non-contiguous WAL sequence in {path.name}: "
                         f"expected {expected_sequence}, got {sequence}"
                     )
-                expected_sequence += count
+                expected_sequence = sequence + count
             entries.extend(batch_entries)
 
     values = _merge(entries)

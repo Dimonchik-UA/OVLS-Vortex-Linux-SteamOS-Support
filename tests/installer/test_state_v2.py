@@ -500,6 +500,29 @@ class WalTest(StateCase):
         self.add_wal(1, [batch(101, [(b"a", b"from-wal")])])
         self.assertEqual(self.read()[b"a"], b"from-wal")
 
+    def test_first_wal_batch_may_overlap_last_sequence(self):
+        # Live Vortex snapshots can contain WAL batches at or below the
+        # MANIFEST last_sequence (written after a memtable switch but before
+        # the edit was persisted); the reader must resync to the WAL.
+        self.minimal(last_seq=10)
+        self.add_wal(1, [
+            batch(5, [(b"a", b"from-wal"), (b"overlap", b"yes")]),
+            batch(7, [(b"b", b"fresh")]),
+        ])
+        values = self.read()
+        self.assertEqual(values[b"a"], b"from-wal")
+        self.assertEqual(values[b"overlap"], b"yes")
+        self.assertEqual(values[b"b"], b"fresh")
+
+    def test_gap_after_overlapping_first_wal_batch_is_reported(self):
+        self.minimal(last_seq=10)
+        self.add_wal(1, [
+            batch(5, [(b"a", b"from-wal"), (b"overlap", b"yes")]),
+            batch(9, [(b"b", b"fresh")]),
+        ])
+        with self.assertRaises(state_v2.StateV2Error):
+            self.read()
+
     def test_block_padding_of_one_to_six_bytes(self):
         for padding in range(7):
             with self.subTest(padding=padding):

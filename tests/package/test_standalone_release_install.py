@@ -483,9 +483,9 @@ class StandaloneUpdaterFlowTest(unittest.TestCase):
 
         core_file = pkg_root / "ovls" / "core.py"
         core_text = core_file.read_text(encoding="utf-8")
-        self.assertIn('VERSION = "1.0.2"', core_text)
+        self.assertIn('VERSION = "1.0.3"', core_text)
         core_file.write_text(
-            core_text.replace('VERSION = "1.0.2"', 'VERSION = "0.3.1"'),
+            core_text.replace('VERSION = "1.0.3"', 'VERSION = "0.3.1"'),
             encoding="utf-8",
         )
         updater.validate_package_root(pkg_root, expected_version="0.3.1")

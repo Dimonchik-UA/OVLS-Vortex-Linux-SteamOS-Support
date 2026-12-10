@@ -2,6 +2,17 @@
 
 This file records user-facing changes to OVLS. The newest version is listed first.
 
+## 1.0.3
+
+**Status:** released 2026-12-10 as `v1.0.3`.
+
+Fixes reading of Vortex `state.v2` when the active WAL overlaps the MANIFEST last sequence, and speeds up state reading so OVLS Manager folder actions respond promptly.
+
+### Fixed
+
+- OVLS Manager no longer fails with `non-contiguous WAL sequence` when opening game, mods staging, or downloads folders for prefixes whose active WAL starts at or below the MANIFEST `last_sequence`; subsequent WAL batches are still required to be contiguous.
+- `state.v2` reading is now several times faster on large databases through a table-driven CRC32C and slice-based Snappy copy decoding, with identical results.
+
 ## 1.0.2
 
 **Status:** released 2026-12-10 as `v1.0.2`.

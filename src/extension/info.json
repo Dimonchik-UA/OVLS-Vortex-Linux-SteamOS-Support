@@ -1,7 +1,7 @@
 {
   "id": "ovls-linux-support",
   "name": "OVLS - Linux Support",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "OVLS",
   "description": "Staging folder fix and Vortex integration for OVLS on SteamOS/Linux"
 }
